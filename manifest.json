@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "nille.listen",
+  "name": "Listen",
+  "version": "0.1.0",
+  "author": "nille",
+  "license": "MIT",
+  "description": "Identify the music that is playing — through the speakers or in the room — from the bar. No account and no API key.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Listen",
+    "description": "Identify what is playing, from this computer's own audio or from the microphone, and keep a list of what you have found.",
+    "category": "Media",
+    "aliases": ["listen", "shazam", "song", "track", "music", "identify",
+                "recognize", "what is playing", "now playing", "songrec"],
+    "defaultSection": "right",
+    "allowMultiple": false,
+    "defaults": {
+      "clipSeconds": 12,
+      "source": "desktop"
+    },
+    "schema": [
+      {
+        "key": "clipSeconds",
+        "type": "integer",
+        "label": "Clip length (seconds)",
+        "min": 3,
+        "max": 30,
+        "step": 1,
+        "defaultValue": 12,
+        "description": "How much audio to record before asking. Shazam matches on much less than 12 seconds, but a clip that starts in the gap between tracks or under a conversation is the usual reason for no match, and the extra seconds cost nothing but the wait. The chips on the panel set this same value, so either place works."
+      },
+      {
+        "key": "source",
+        "type": "enum",
+        "label": "Listen to",
+        "options": ["desktop", "mic"],
+        "defaultValue": "desktop",
+        "description": "'desktop' identifies whatever this computer is playing, by listening to the output itself — nothing is routed or reconfigured, and no other app notices. 'mic' identifies music in the room. The switch on the panel sets this same value."
+      }
+    ]
+  }
+}

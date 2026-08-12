@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Music recognition for the Omarchy shell.
+
+One-shot CLI. Every subcommand prints a single JSON object on stdout and exits
+0 — including on failure, where it prints {"ok": false, "error": ...}. The panel
+is a UI, not an error handler: it should never have to distinguish "the helper
+crashed" from "nothing was playing", so both arrive as data.
+
+Subcommands:
+  sources              what we can listen to: every sink monitor and every mic
+  now                  what a media player says is playing, if any (no network)
+  identify             record a clip and identify it; --source, --seconds
+  history              recent identifications, newest first
+  forget               drop one history entry (--id) or all of them (--all)
+
+Two ways to answer "what is this track", tried in that order by `identify`:
+
+  * MPRIS, over `busctl`. Free, instant, and exactly right when a real player
+    (Spotify, mpv, a podcast app) is running. Useless for a browser tab, which
+    is why it cannot be the only path — Chromium publishes an art URL and a
+    length and no title at all.
+  * A recorded clip through SongRec, which fingerprints it and asks Shazam.
+    Survives partial, noisy, time-offset audio, which is the whole point:
+    AcoustID/Chromaprint fingerprints a *complete file* to match a known
+    recording and is the wrong shape for ten seconds off a speaker.
+
+Capture is `parec` against a PipeWire node name. `pw-record --target` wants a
+node *id* and silently records digital silence when handed a name, which looks
+exactly like "nothing was playing" — so the PulseAudio-compatible tool is the
+one used here, deliberately.
+
+No API keys anywhere. SongRec talks to Shazam's endpoint anonymously, which is
+what keeps this plugin installable with `omarchy plugin add` and nothing else.
+Python 3 standard library only: no build step, no pip install.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+# ------------------------------------------------------------------ constants
+
+SONGREC = "songrec"
+PAREC = "parec"
+PACTL = "pactl"
+BUSCTL = "busctl"
+
+# 12 seconds. Shazam matches on far less, but a clip that starts in a gap
+# between tracks or under someone talking is the common failure, and the cost of
+# the extra seconds is only ever paid once per press.
+DEFAULT_SECONDS = 12
+
+# What Shazam's fingerprinter wants. Recording at the sink's own rate and
+# letting SongRec resample would work; asking parec to do it means one process
+# fewer and a smaller file to hand over.
+RATE = 16000
+CHANNELS = 1
+SAMPLE_FORMAT = "s16le"
+
+# A recording longer than this is a hung parec rather than a slow one: the
+# request is bounded by --seconds, and parec has no reason to outlive it.
+CAPTURE_GRACE = 8
+
+# Shazam's endpoint is quick — measured around a second — but a captive portal
+# or a dead link should surface as an error in the panel rather than a spinner
+# that never resolves.
+NETWORK_TIMEOUT = 30
+
+HISTORY_LIMIT = 50
+
+STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "omarchy-shazam",
+)
+HISTORY_PATH = os.path.join(STATE_DIR, "history.json")
+
+
+def state_dir() -> str:
+    """Create the state directory on demand and return it.
+
+    On demand rather than at import: `sources` and `identify` have no business
+    creating directories, and a read-only home should still let them run.
+    """
+    os.makedirs(STATE_DIR, exist_ok=True)
+    return STATE_DIR
+
+
+# -------------------------------------------------------------------- process
+
+
+def have(tool: str) -> bool:
+    return shutil.which(tool) is not None
+
+
+def run(argv: list[str], timeout: float) -> tuple[int, str, str]:
+    """Run a command to completion, capturing both streams.
+
+    Returns (rc, stdout, stderr) with rc -1 on timeout and -2 when the binary is
+    missing, so callers branch on data rather than catching two exception types
+    each. Nothing here is allowed to raise: every caller is on the path to a
+    JSON object the panel will render.
+    """
+    try:
+        p = subprocess.run(
+            argv,
+            capture_output=True,
+            timeout=timeout,
+            text=True,
+            errors="replace",
+        )
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired as e:
+        return -1, _text(e.stdout), _text(e.stderr)
+    except (FileNotFoundError, PermissionError, OSError):
+        return -2, "", ""
+
+
+def _text(raw) -> str:
+    """TimeoutExpired hands back bytes or str depending on the Python."""
+    if raw is None:
+        return ""
+    return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+
+
+# -------------------------------------------------------------------- sources
+#
+# Every sink has a `.monitor` source carrying what is being played through it,
+# so "what is this computer playing" needs no loopback device and no
+# reconfiguration of anything — unlike video, where sharing a camera means a
+# virtual device and a relay daemon.
+
+
+def parse_sources(short_sources: str, default_monitor: str | None) -> list[dict]:
+    """Turn `pactl list short sources` into the panel's source list.
+
+    Monitors first, then microphones: the common case is identifying what the
+    computer is playing, and the one thing worse than the wrong default is a
+    list whose order changes between runs. Within each group pactl's order is
+    kept, which is stable for a given set of devices.
+    """
+    monitors, mics = [], []
+    for line in short_sources.splitlines():
+        fields = line.split("\t")
+        if len(fields) < 2:
+            continue
+        name = fields[1]
+        entry = {
+            "name": name,
+            "monitor": name.endswith(".monitor"),
+            "default": name == default_monitor,
+        }
+        (monitors if entry["monitor"] else mics).append(entry)
+    return monitors + mics
+
+
+def default_monitor_name() -> str | None:
+    """The monitor of the default sink — the thing you almost always mean.
+
+    Derived from the sink name rather than picked out of the source list,
+    because "default" is a property of the sink and PipeWire does not mark the
+    corresponding monitor source in any way.
+    """
+    rc, out, _ = run([PACTL, "get-default-sink"], timeout=5)
+    sink = out.strip()
+    return f"{sink}.monitor" if rc == 0 and sink else None
+
+
+def list_sources() -> list[dict]:
+    rc, out, _ = run([PACTL, "list", "short", "sources"], timeout=5)
+    if rc != 0:
+        return []
+    return parse_sources(out, default_monitor_name())
+
+
+def resolve_source(requested: str | None) -> tuple[str | None, str]:
+    """Pick the node to record from. Returns (name, error).
+
+    `--source mic` and `--source desktop` are accepted as aliases, because the
+    panel's switch is a two-way choice and a full PipeWire node name is not
+    something a keybinding should have to carry.
+    """
+    sources = list_sources()
+    if not sources:
+        return None, "no audio sources found"
+
+    if requested in (None, "", "desktop", "default"):
+        for s in sources:
+            if s["default"]:
+                return s["name"], ""
+        for s in sources:
+            if s["monitor"]:
+                return s["name"], ""
+        return sources[0]["name"], ""
+
+    if requested == "mic":
+        for s in sources:
+            if not s["monitor"]:
+                return s["name"], ""
+        return None, "no microphone found"
+
+    for s in sources:
+        if s["name"] == requested:
+            return requested, ""
+    return None, f"unknown source: {requested}"
+
+
+# --------------------------------------------------------------------- MPRIS
+#
+# Asked before recording anything. When a real player is running this is the
+# whole answer, and it costs no network round trip and no twelve seconds.
+
+
+def mpris_players() -> list[str]:
+    rc, out, _ = run([BUSCTL, "--user", "list"], timeout=5)
+    if rc != 0:
+        return []
+    names = []
+    for line in out.splitlines():
+        name = line.split(" ", 1)[0]
+        if name.startswith("org.mpris.MediaPlayer2."):
+            names.append(name)
+    return names
+
+
+def parse_mpris_metadata(raw: str) -> dict:
+    """Pull title, artist and album out of `busctl --json=short` output.
+
+    JSON rather than busctl's default variant dump, which prints as a flat
+    sequence of key, type tag and value with array lengths interleaved
+    (`"xesam:artist" as 2 "A" "B"`). Parsing that with a regex looks like it
+    works on the two-string case and then silently swallows the following key
+    into the previous value — which cost an artist field here before the tests
+    caught it. `--json=short` has been in systemd since v239.
+
+    Tolerant by design: a player that publishes no title is normal — Chromium
+    does exactly that — and must come back as an empty dict rather than a
+    half-filled track, so callers can tell "no metadata" from "a track".
+    """
+    try:
+        payload = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    entries = payload.get("data")
+    if not isinstance(entries, dict):
+        return {}
+
+    def value(key):
+        """The `data` of one variant, or None. Every entry is {type, data}."""
+        item = entries.get(key)
+        return item.get("data") if isinstance(item, dict) else None
+
+    fields = {}
+    title, artist = value("xesam:title"), value("xesam:artist")
+    album, art = value("xesam:album"), value("mpris:artUrl")
+
+    if isinstance(title, str) and title:
+        fields["title"] = title
+    if isinstance(artist, list):
+        joined = ", ".join(a for a in artist if isinstance(a, str) and a)
+        if joined:
+            fields["artist"] = joined
+    elif isinstance(artist, str) and artist:
+        # xesam:artist is specified as an array, but players ship what they ship.
+        fields["artist"] = artist
+    if isinstance(album, str) and album:
+        fields["album"] = album
+    if isinstance(art, str) and art:
+        fields["art"] = art
+
+    # A title is the minimum for this to be an answer. Art and length alone are
+    # what a browser tab publishes, and reporting that as a match would put an
+    # empty card on screen and skip the recognition that would have worked.
+    if not fields.get("title"):
+        return {}
+    return fields
+
+
+def mpris_now_playing() -> dict:
+    """The first playing MPRIS track, or {}.
+
+    Only `Playing` counts. A paused player is the track you were listening to a
+    minute ago, which is a confident wrong answer to "what is this".
+    """
+    for player in mpris_players():
+        rc, status, _ = run(_property_argv(player, "PlaybackStatus"), timeout=5)
+        if rc != 0 or "Playing" not in status:
+            continue
+        rc, raw, _ = run(_property_argv(player, "Metadata"), timeout=5)
+        if rc != 0:
+            continue
+        track = parse_mpris_metadata(raw)
+        if track:
+            track["source"] = "mpris"
+            track["player"] = player.rsplit(".", 1)[-1]
+            return track
+    return {}
+
+
+def _property_argv(player: str, prop: str) -> list[str]:
+    """One place for the six fixed arguments every MPRIS read needs."""
+    return [BUSCTL, "--user", "--json=short", "get-property", player,
+            "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", prop]
+
+
+# ------------------------------------------------------------------- capture
+
+
+def record(source: str, seconds: int, path: str) -> str:
+    """Record `seconds` of `source` to a WAV at `path`. Returns an error string.
+
+    parec has no duration flag — checked, it offers only latency and format
+    options — so the clip length comes from reading exactly as many bytes as
+    `seconds` is worth off its stdout and then closing the pipe. Handing it a
+    filename and killing it on a timeout instead would work, but the timeout has
+    to allow for a slow start, so every capture would cost the grace period too:
+    a 4-second clip took 12 seconds that way.
+
+    Writing the WAV here rather than with --file-format=wav is what makes the
+    byte count knowable: a raw stream is exactly rate * channels * 2 bytes per
+    second, with no header to account for.
+    """
+    if not have(PAREC):
+        return "parec not found (install pipewire-pulse or pulseaudio)"
+
+    want = RATE * CHANNELS * 2 * seconds
+    argv = [
+        PAREC,
+        f"--device={source}",
+        f"--rate={RATE}",
+        f"--channels={CHANNELS}",
+        f"--format={SAMPLE_FORMAT}",
+        "--raw",
+    ]
+
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except (FileNotFoundError, PermissionError, OSError) as e:
+        return f"could not start parec: {e}"
+
+    chunks, got = [], 0
+    deadline = time.monotonic() + seconds + CAPTURE_GRACE
+    try:
+        while got < want and time.monotonic() < deadline:
+            block = p.stdout.read(min(65536, want - got))
+            if not block:
+                break
+            chunks.append(block)
+            got += len(block)
+    finally:
+        # terminate() rather than wait(): parec streams until it is stopped, and
+        # by here we either have the clip or have run out of patience for it.
+        p.terminate()
+        try:
+            _, err = p.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            err = b""
+
+    if got < want // 4:
+        detail = _text(err).strip().splitlines()
+        return detail[-1] if detail else "recorded nothing — is the source valid?"
+
+    import wave
+
+    try:
+        with wave.open(path, "wb") as w:
+            w.setnchannels(CHANNELS)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(b"".join(chunks))
+    except OSError as e:
+        return f"could not write clip: {e}"
+    return ""
+
+
+def peak_amplitude(path: str) -> int:
+    """Loudest sample in a 16-bit WAV, 0 for silence.
+
+    Worth the read: a monitor source for a sink nothing is playing through
+    yields a perfectly valid file of digital silence, and Shazam answers "no
+    match" to it after a network round trip. Checking locally turns a confusing
+    non-answer into "nothing was playing", which is both true and actionable.
+
+    `audioop` would be the obvious tool and was removed in Python 3.13, so this
+    walks the frames instead.
+    """
+    import wave
+
+    try:
+        with wave.open(path) as w:
+            if w.getsampwidth() != 2:
+                return 1  # not our format; let Shazam judge it
+            frames = w.readframes(w.getnframes())
+    except Exception:
+        return 1
+
+    import struct
+
+    if not frames:
+        return 0
+    count = len(frames) // 2
+    samples = struct.unpack(f"<{count}h", frames[: count * 2])
+    return max(max(samples), -min(samples)) if samples else 0
+
+
+# --------------------------------------------------------------- recognition
+
+
+def parse_songrec(stdout: str) -> dict:
+    """Turn `songrec recognize --json` output into a track dict, or {}.
+
+    SongRec exits 0 whether or not it matched, printing nothing on stdout and
+    logging "No match for this song" to stderr — so the exit code carries no
+    information and empty stdout is the no-match signal. Every caller of this
+    function exists because of that.
+    """
+    raw = stdout.strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    # Two shapes reach here. `recognize --json` is already flat; the legacy
+    # audio-file-to-recognized-song prints Shazam's own reply, where an empty
+    # `matches` list is the no-match case.
+    if "matches" in data and not data.get("matches"):
+        return {}
+
+    track = data.get("track") if isinstance(data.get("track"), dict) else data
+    title = track.get("title") or track.get("song")
+    artist = track.get("subtitle") or track.get("artist")
+    if not title:
+        return {}
+
+    out = {"title": title, "source": "shazam"}
+    if artist:
+        out["artist"] = artist
+    for key, field in (("album", "album"), ("release_year", "year"), ("url", "url")):
+        if track.get(key):
+            out[field] = track[key]
+    art = track.get("images") if isinstance(track.get("images"), dict) else {}
+    if art.get("coverarthq") or art.get("coverart"):
+        out["art"] = art.get("coverarthq") or art.get("coverart")
+    return out
+
+
+def identify_file(path: str) -> tuple[dict, str]:
+    """Identify a recorded clip. Returns (track, error); both empty means no match."""
+    if not have(SONGREC):
+        return {}, "songrec not found (pacman -S songrec)"
+
+    rc, out, err = run(
+        [SONGREC, "recognize", "--json", path], timeout=NETWORK_TIMEOUT
+    )
+    if rc == -1:
+        return {}, "recognition timed out"
+    if rc == -2:
+        return {}, "songrec could not be run"
+
+    track = parse_songrec(out)
+    if track:
+        return track, ""
+
+    # No match and a failure are the same exit code, so the distinction has to
+    # come from stderr. Anything that is not the known no-match line is a real
+    # problem worth showing rather than swallowing as "not found".
+    tail = err.strip().splitlines()[-1] if err.strip() else ""
+    if tail and "no match" not in tail.lower():
+        return {}, re.sub(r"^\[[^\]]*\]\s*(ERROR\s+)?", "", tail).strip()
+    return {}, ""
+
+
+# ------------------------------------------------------------------- history
+
+
+def load_history() -> list[dict]:
+    try:
+        with open(HISTORY_PATH) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [e for e in data.get("entries", []) if isinstance(e, dict)] \
+        if isinstance(data, dict) else []
+
+
+def save_history(entries: list[dict]) -> None:
+    """Write the history, newest first, atomically.
+
+    Atomically because the panel reads this file on a timer: a truncated write
+    read mid-flight would look like a corrupt history and clear the list.
+    """
+    state_dir()
+    tmp = HISTORY_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"version": 1, "entries": entries[:HISTORY_LIMIT]}, f, indent=1)
+        f.write("\n")
+    os.replace(tmp, HISTORY_PATH)
+
+
+def remember(track: dict) -> dict:
+    """Add a track to the history and return the stored entry.
+
+    Deduplicated against the newest entry only, not the whole list: hearing the
+    same song twice in an evening is worth two entries, but pressing the button
+    twice during one chorus is not.
+    """
+    entry = dict(track)
+    entry["id"] = uuid.uuid4().hex[:12]
+    entry["at"] = int(time.time())
+
+    entries = load_history()
+    if entries:
+        prev = entries[0]
+        same = (prev.get("title") == entry.get("title")
+                and prev.get("artist") == entry.get("artist"))
+        if same and entry["at"] - int(prev.get("at") or 0) < 300:
+            return prev
+    save_history([entry] + entries)
+    return entry
+
+
+# ---------------------------------------------------------------- subcommands
+
+
+def cmd_sources(args) -> dict:
+    sources = list_sources()
+    return {
+        "ok": bool(sources),
+        "sources": sources,
+        "error": "" if sources else "no audio sources found",
+    }
+
+
+def cmd_now(args) -> dict:
+    track = mpris_now_playing()
+    return {"ok": True, "playing": bool(track), "track": track or None, "error": ""}
+
+
+def cmd_identify(args) -> dict:
+    """Record and identify, unless a media player already knows the answer."""
+    if not args.no_mpris:
+        track = mpris_now_playing()
+        if track:
+            return {"ok": True, "matched": True, "track": remember(track),
+                    "via": "mpris", "error": ""}
+
+    source, err = resolve_source(args.source)
+    if err:
+        return {"ok": False, "matched": False, "track": None, "via": "", "error": err}
+
+    seconds = max(3, min(30, args.seconds))
+    with tempfile.TemporaryDirectory(prefix="omarchy-shazam.") as tmp:
+        clip = os.path.join(tmp, "clip.wav")
+        err = record(source, seconds, clip)
+        if err:
+            return {"ok": False, "matched": False, "track": None,
+                    "via": "shazam", "source": source, "error": err}
+
+        if peak_amplitude(clip) < 32:
+            return {"ok": True, "matched": False, "track": None, "via": "shazam",
+                    "source": source, "error": "",
+                    "note": "silence — nothing playing on this source"}
+
+        track, err = identify_file(clip)
+
+    if err:
+        return {"ok": False, "matched": False, "track": None, "via": "shazam",
+                "source": source, "error": err}
+    if not track:
+        return {"ok": True, "matched": False, "track": None, "via": "shazam",
+                "source": source, "error": "", "note": "no match"}
+    return {"ok": True, "matched": True, "track": remember(track),
+            "via": "shazam", "source": source, "error": ""}
+
+
+def cmd_history(args) -> dict:
+    entries = load_history()
+    return {"ok": True, "entries": entries, "count": len(entries), "error": ""}
+
+
+def cmd_forget(args) -> dict:
+    if args.all:
+        save_history([])
+        return {"ok": True, "removed": "all", "error": ""}
+    if not args.id:
+        return {"ok": False, "removed": None, "error": "need --id or --all"}
+    entries = load_history()
+    kept = [e for e in entries if e.get("id") != args.id]
+    if len(kept) == len(entries):
+        return {"ok": False, "removed": None, "error": f"no such entry: {args.id}"}
+    save_history(kept)
+    return {"ok": True, "removed": args.id, "error": ""}
+
+
+# --------------------------------------------------------------------- main
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="listen", description="Identify the music that is playing."
+    )
+    sub = p.add_subparsers(dest="command")
+
+    p_sources = sub.add_parser("sources", help="list what we can listen to")
+    p_sources.set_defaults(fn=cmd_sources)
+
+    p_now = sub.add_parser("now", help="what a media player reports (no network)")
+    p_now.set_defaults(fn=cmd_now)
+
+    p_id = sub.add_parser("identify", help="record a clip and identify it")
+    p_id.add_argument("--source", default=None,
+                      help="'desktop' (default), 'mic', or a PipeWire node name")
+    p_id.add_argument("--seconds", type=int, default=DEFAULT_SECONDS,
+                      help=f"clip length, 3-30 (default {DEFAULT_SECONDS})")
+    p_id.add_argument("--no-mpris", action="store_true",
+                      help="always record, even if a player knows the track")
+    p_id.set_defaults(fn=cmd_identify)
+
+    p_hist = sub.add_parser("history", help="recent identifications")
+    p_hist.set_defaults(fn=cmd_history)
+
+    p_forget = sub.add_parser("forget", help="drop history entries")
+    p_forget.add_argument("--id", default=None)
+    p_forget.add_argument("--all", action="store_true")
+    p_forget.set_defaults(fn=cmd_forget)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not getattr(args, "fn", None):
+        # No subcommand is the panel's own mistake, not the user's, and it still
+        # has to be a JSON object: the panel parses stdout unconditionally.
+        print(json.dumps({"ok": False, "error": "no subcommand"}))
+        return 0
+
+    try:
+        result = args.fn(args)
+    except Exception as e:  # noqa: BLE001 — the contract is data, never a traceback
+        result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    print(json.dumps(result))
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
