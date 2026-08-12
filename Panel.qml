@@ -58,7 +58,7 @@ Panel {
   readonly property bool hasMatch: Model.resultKind(result) === "match"
 
   readonly property int clipSeconds: Model.clampSeconds(setting("clipSeconds", Model.DEFAULT_SECONDS))
-  readonly property bool micSource: String(setting("source", "desktop")) === "mic"
+  readonly property bool micSource: String(setting(Model.SOURCE_KEY, "desktop")) === "mic"
 
   // Optimistic overrides for the two persisted controls, covering the round trip
   // out to `omarchy-shell` and back as a settings property change. Fast, but not

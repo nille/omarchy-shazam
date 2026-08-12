@@ -20,6 +20,12 @@ var DEFAULT_SECONDS = 12
 // that plus slack, so a helper killed outright still unsticks the UI.
 var LISTEN_TIMEOUT_MS = 60000
 
+// The settings key holding "desktop" or "mic". Named once here because the
+// obvious name for it — "source" — is reserved by the bar and unusable; see
+// sourceSettingArgs for what happens if it is used anyway. Panel.qml reads the
+// same constant, so the manifest, the read and the write cannot drift apart.
+var SOURCE_KEY = "captureSource"
+
 // ---------------------------------------------------------------- subprocess
 //
 // argv arrays, never shell strings: the panel runs these through Quickshell's
@@ -71,8 +77,15 @@ function secondsSettingArgs(moduleName, seconds) {
   return settingArgs(moduleName, "clipSeconds", String(clampSeconds(seconds)))
 }
 
+// "captureSource" and not "source". `source`, `exec` and `type` are reserved by
+// the bar: BarModel.customModuleType treats a widget carrying any of them as a
+// user-supplied custom QML module, and customModulePath then loads the value as
+// a file path. Persisting source:"mic" therefore made the bar try to load
+// `file://mic` as QML in place of this panel — the widget vanished from the bar
+// and took its IpcHandler with it, with one WARN line to say so. There is no
+// namespacing on widget settings, so the only defense is not using those names.
 function sourceSettingArgs(moduleName, mic) {
-  return settingArgs(moduleName, "source", JSON.stringify(sourceAlias(mic)))
+  return settingArgs(moduleName, SOURCE_KEY, JSON.stringify(sourceAlias(mic)))
 }
 
 // ---------------------------------------------------------------- notification

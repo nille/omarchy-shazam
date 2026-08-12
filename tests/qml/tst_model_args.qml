@@ -135,11 +135,29 @@ Item {
 
     function test_a_string_is_written_quoted() {
       var argv = Model.sourceSettingArgs("nille.listen", true)
-      compare(argv[argv.length - 3], "source")
+      compare(argv[argv.length - 3], "captureSource")
       // `mic` unquoted is not valid JSON, and the write is rejected outright — the
       // chip moves, the override times out two seconds later, and the source is
       // still whatever it was.
       compare(argv[argv.length - 2], '"mic"')
+    }
+
+    function test_the_key_is_not_one_the_bar_reserves() {
+      // The literal reason this key is not called "source". BarModel.js's
+      // customModuleType returns "qml" for any widget whose settings carry
+      // `source`, `exec` or `type`, and customModulePath then loads that value as
+      // a file path — so persisting source:"mic" replaced this panel with a
+      // Loader pointed at `file://mic`. The widget disappeared from the bar,
+      // taking its IpcHandler with it, and the only trace was a single
+      // "file://mic: No such file or directory" WARN.
+      //
+      // This is a shell-wide namespace with no prefixing, so the test is on the
+      // name and not on behavior no unit test here can reach.
+      var reserved = ["source", "exec", "type"]
+      var argv = Model.sourceSettingArgs("nille.listen", true)
+      var key = argv[argv.length - 3]
+      compare(reserved.indexOf(key), -1)
+      compare(key, Model.SOURCE_KEY)
     }
 
     function test_the_selector_is_last_and_empty() {

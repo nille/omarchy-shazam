@@ -118,7 +118,12 @@ ShellRoot {
           // answer. The chips still move, because the optimistic override drives
           // them — and then revert on the 2 s timeout, which is the correct
           // behavior for a write that never lands.
-          item.settings = { clipSeconds: 12, source: "desktop" }
+          // captureSource, not source — the bar reserves `source` for custom QML
+          // modules and would load the value as a file path. Spelled literally
+          // rather than via Model.SOURCE_KEY so this harness keeps asserting the
+          // real shell's key name instead of agreeing with the panel by
+          // construction.
+          item.settings = { clipSeconds: 12, captureSource: "desktop" }
         }
       }
     }
