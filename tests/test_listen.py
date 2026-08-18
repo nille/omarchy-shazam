@@ -663,6 +663,33 @@ class TestSubcommandContract(unittest.TestCase):
             self.assertTrue(payload["matched"])
             self.assertEqual(len(listen.load_history()), 1)
 
+    def test_streaming_uses_the_resolved_source_without_recording_a_clip(self):
+        with HistoryTempDir(), \
+             mock.patch.object(listen, "mpris_now_playing", return_value={}), \
+             mock.patch.object(listen, "resolve_source",
+                               return_value=("sink.monitor", "")), \
+             mock.patch.object(listen, "identify_stream",
+                               return_value=({"title": "T", "source": "shazam"}, "")) as live, \
+             mock.patch.object(listen, "record") as rec:
+            rc, payload = self.invoke(
+                ["identify", "--stream", "--seconds", "6"])
+        live.assert_called_once_with("sink.monitor", 6)
+        rec.assert_not_called()
+        self.assertTrue(payload["matched"])
+        self.assertTrue(payload["streaming"])
+
+    def test_streaming_timeout_is_a_no_match_not_an_error(self):
+        with mock.patch.object(listen, "mpris_now_playing", return_value={}), \
+             mock.patch.object(listen, "resolve_source",
+                               return_value=("sink.monitor", "")), \
+             mock.patch.object(listen, "identify_stream",
+                               return_value=({}, "")):
+            rc, payload = self.invoke(
+                ["identify", "--stream", "--seconds", "6"])
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["matched"])
+        self.assertEqual(payload["note"], "no match")
+
     def test_a_no_match_is_not_recorded(self):
         with HistoryTempDir(), \
              mock.patch.object(listen, "mpris_now_playing", return_value={}), \
@@ -691,6 +718,48 @@ class TestSubcommandContract(unittest.TestCase):
                  mock.patch.object(listen, "record", fake_record):
                 self.invoke(["identify", "--seconds", str(asked)])
             self.assertEqual(captured["seconds"], expect, asked)
+
+
+class TestStreamingRecognition(unittest.TestCase):
+    def invoke(self, argv):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = listen.main(argv)
+        return rc, json.loads(buf.getvalue())
+
+    def test_streaming_builds_the_exact_songrec_device_command(self):
+        raw = json.dumps({"track": {
+            "title": "Airbag", "subtitle": "Radiohead"}})
+        with mock.patch.object(listen, "have", return_value=True), \
+             mock.patch.object(listen, "run",
+                               return_value=(0, raw, "")) as run:
+            track, err = listen.identify_stream("sink.monitor", 12)
+        run.assert_called_once_with(
+            ["songrec", "recognize", "--json",
+             "--audio-device", "sink.monitor"],
+            timeout=12,
+        )
+        self.assertEqual(track["title"], "Airbag")
+        self.assertEqual(err, "")
+
+    def test_streaming_timeout_is_an_ordinary_no_match(self):
+        with mock.patch.object(listen, "have", return_value=True), \
+             mock.patch.object(listen, "run",
+                               return_value=(-1, "", "")):
+            track, err = listen.identify_stream("mic", 6)
+        self.assertEqual(track, {})
+        self.assertEqual(err, "")
+
+    def test_streaming_reports_real_songrec_failures(self):
+        with mock.patch.object(listen, "have", return_value=True), \
+             mock.patch.object(listen, "run",
+                               return_value=(1, "", "device unavailable")):
+            track, err = listen.identify_stream("mic", 6)
+        self.assertEqual(track, {})
+        self.assertIn("device unavailable", err)
 
     def test_forget_needs_a_target(self):
         with HistoryTempDir():

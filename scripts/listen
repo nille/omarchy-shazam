@@ -9,7 +9,7 @@ crashed" from "nothing was playing", so both arrive as data.
 Subcommands:
   sources              what we can listen to: every sink monitor and every mic
   now                  what a media player says is playing, if any (no network)
-  identify             record a clip and identify it; --source, --seconds
+  identify             identify from a clip or live stream; --source, --seconds
   history              recent identifications, newest first
   forget               drop one history entry (--id) or all of them (--all)
 
@@ -619,6 +619,34 @@ def identify_file(path: str) -> tuple[dict, str]:
     return {}, ""
 
 
+def identify_stream(source: str, seconds: int) -> tuple[dict, str]:
+    """Listen live until SongRec matches or the bounded timeout expires."""
+    if not have(SONGREC):
+        return {}, "songrec not found (pacman -S songrec)"
+
+    rc, out, err = run(
+        [SONGREC, "recognize", "--json", "--audio-device", source],
+        timeout=seconds,
+    )
+    track = parse_songrec(out)
+    if track:
+        return track, ""
+    if rc == -1:
+        return {}, ""
+    if rc == -2:
+        return {}, "songrec could not be run"
+
+    tail = err.strip().splitlines()[-1] if err.strip() else ""
+    cleaned = re.sub(r"^\[[^\]]*\]\s*(ERROR\s+)?", "", tail).strip()
+    if rc != 0:
+        return {}, cleaned or f"songrec exited with status {rc}"
+    if tail and "no match" not in tail.lower():
+        return {}, cleaned
+    if out.strip():
+        return {}, "songrec returned an unsupported response"
+    return {}, ""
+
+
 # ------------------------------------------------------------------- history
 
 
@@ -729,6 +757,20 @@ def cmd_identify(args) -> dict:
         return {"ok": False, "matched": False, "track": None, "via": "", "error": err}
 
     seconds = max(3, min(30, args.seconds))
+    if args.stream:
+        track, err = identify_stream(source, seconds)
+        if err:
+            return {"ok": False, "matched": False, "track": None,
+                    "via": "shazam", "source": source, "streaming": True,
+                    "error": err}
+        if not track:
+            return {"ok": True, "matched": False, "track": None,
+                    "via": "shazam", "source": source, "streaming": True,
+                    "error": "", "note": "no match"}
+        return {"ok": True, "matched": True, "track": remember(track),
+                "via": "shazam", "source": source, "streaming": True,
+                "error": ""}
+
     with tempfile.TemporaryDirectory(prefix="omarchy-shazam.") as tmp:
         clip = os.path.join(tmp, "clip.wav")
         err = record(source, seconds, clip)
@@ -797,6 +839,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help=f"clip length, 3-30 (default {DEFAULT_SECONDS})")
     p_id.add_argument("--no-mpris", action="store_true",
                       help="always record, even if a player knows the track")
+    p_id.add_argument("--stream", action="store_true",
+                      help="listen live and return as soon as SongRec matches")
     p_id.set_defaults(fn=cmd_identify)
 
     p_hist = sub.add_parser("history", help="recent identifications")

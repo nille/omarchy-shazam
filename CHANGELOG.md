@@ -2,6 +2,11 @@
 
 ## 1.0.0 - 2026-08-18
 
+- Rename the product to Omarchy Shazam Widget.
+- Add right-click early-return streaming recognition.
+- Move recognition state into a persistent shell service.
+- Show match artwork in the panel and actionable notifications.
+- Add a persisted background-notification toggle.
 - Identify desktop audio through PipeWire monitor sources.
 - Select and persist a specific microphone input.
 - Use MPRIS metadata before recording or contacting Shazam.

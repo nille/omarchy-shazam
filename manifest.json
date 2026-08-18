@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
   "id": "nille.listen",
-  "name": "Listen",
+  "name": "Omarchy Shazam Widget",
   "version": "1.0.0",
   "author": "nille",
   "license": "MIT",
-  "description": "Identify music from desktop audio or a selected microphone, directly from the Omarchy bar. No account or API key.",
-  "kinds": [
-    "bar-widget"
-  ],
+  "description": "Identify music from desktop audio or a selected microphone with artwork, history, and instant right-click recognition.",
+  "kinds": ["service", "bar-widget"],
+  "keepLoaded": true,
   "entryPoints": {
+    "service": "Service.qml",
     "barWidget": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "Listen",
-    "description": "Identify what is playing from desktop audio or a selected microphone, with notifications and recent-match history.",
+    "displayName": "Omarchy Shazam Widget",
+    "description": "Identify music from desktop audio or a selected microphone, with artwork, actionable notifications, and recent history.",
     "category": "Media",
     "aliases": ["listen", "shazam", "song", "track", "music", "identify",
                 "recognize", "what is playing", "now playing", "songrec"],
@@ -23,7 +23,8 @@
     "defaults": {
       "clipSeconds": 12,
       "captureSource": "desktop",
-      "microphoneSource": ""
+      "microphoneSource": "",
+      "notificationsEnabled": true
     },
     "schema": [
       {
@@ -43,6 +44,13 @@
         "options": ["desktop", "mic"],
         "defaultValue": "desktop",
         "description": "'desktop' identifies whatever this computer is playing, by listening to the output itself — nothing is routed or reconfigured, and no other app notices. 'mic' identifies music in the room. The switch on the panel sets this same value."
+      },
+      {
+        "key": "notificationsEnabled",
+        "type": "boolean",
+        "label": "Background notifications",
+        "defaultValue": true,
+        "description": "Show the result as a desktop notification when recognition finishes while the panel is closed."
       }
     ]
   }

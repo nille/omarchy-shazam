@@ -26,6 +26,7 @@ var LISTEN_TIMEOUT_MS = 60000
 // same constant, so the manifest, the read and the write cannot drift apart.
 var SOURCE_KEY = "captureSource"
 var MICROPHONE_KEY = "microphoneSource"
+var NOTIFICATIONS_KEY = "notificationsEnabled"
 
 // ---------------------------------------------------------------- subprocess
 //
@@ -33,11 +34,12 @@ var MICROPHONE_KEY = "microphoneSource"
 // process API, so a stray quote would be a literal argument rather than a syntax
 // error — visible only as a subcommand that never matches anything.
 
-function identifyArgs(helper, source, seconds, skipMpris) {
+function identifyArgs(helper, source, seconds, skipMpris, streaming) {
   var argv = [helper, "identify"]
   if (source) argv.push("--source", source)
   argv.push("--seconds", String(clampSeconds(seconds)))
   if (skipMpris) argv.push("--no-mpris")
+  if (streaming) argv.push("--stream")
   return argv
 }
 
@@ -93,6 +95,10 @@ function microphoneSettingArgs(moduleName, source) {
   return settingArgs(moduleName, MICROPHONE_KEY, JSON.stringify(String(source || "")))
 }
 
+function notificationSettingArgs(moduleName, enabled) {
+  return settingArgs(moduleName, NOTIFICATIONS_KEY, enabled ? "true" : "false")
+}
+
 // ---------------------------------------------------------------- notification
 //
 // A match found from a keybinding has nowhere to go: the panel is shut, and the
@@ -100,11 +106,15 @@ function microphoneSettingArgs(moduleName, source) {
 // the whole answer for that path, and it is also the only way the result survives
 // long enough to read while you are doing something else.
 //
-function notifyArgs(reply) {
+function shellQuote(value) {
+  return "'" + String(value || "").replace(/'/g, "'\\''") + "'"
+}
+
+function notifyArgs(reply, image) {
   var kind = resultKind(reply)
   var title = ""
   var body = ""
-  var icon = "folder-music"
+  var glyph = "\u{F075A}"
 
   if (kind === "match") {
     var track = reply.track
@@ -115,19 +125,24 @@ function notifyArgs(reply) {
   } else if (kind === "silence") {
     title = "Nothing playing"
     body = resultDetail(reply)
-    icon = "audio-volume-muted"
+    glyph = "\u{F0581}"
   } else if (kind === "nomatch") {
     title = "No match"
     body = resultDetail(reply)
-    icon = "folder-music"
+    glyph = "\u{F075B}"
   } else {
     title = "Could not listen"
     body = replyError(reply)
-    icon = "dialog-warning"
+    glyph = "\u{F0026}"
   }
 
-  return ["notify-send", "--app-name=Listen", "--icon=" + icon,
-          "--expire-time=8000", title, body]
+  var argv = ["omarchy-notification-send", "--app-name",
+              "Omarchy Shazam Widget", "-g", glyph]
+  if (image) argv.push("--image", image)
+  if (kind === "match")
+    argv.push("--exec", "xdg-open " + shellQuote(searchUrl(reply.track)))
+  argv.push(title, body)
+  return argv
 }
 
 // ------------------------------------------------------------------- options
@@ -454,6 +469,7 @@ function listenPhase(elapsedMs, seconds) {
 }
 
 function phaseLabel(phase) {
+  if (phase === "streaming") return "Listening live…"
   return phase === "asking" ? "Asking Shazam…" : "Listening…"
 }
 

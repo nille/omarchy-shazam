@@ -8,7 +8,7 @@ import qs.Ui
 // The real shell injects `bar`, `moduleName`, and `settings` into each widget and
 // hosts it in a bar surface. Here a plain window plays that role, with a StubBar
 // supplying exactly the properties qs.Ui components read off the host. That is
-// enough to compile the panel, instantiate every component, and identify real
+// enough to compile the widget, instantiate every component, and identify real
 // music against the real helper.
 //
 //   tests/harness/run
@@ -24,6 +24,11 @@ import qs.Ui
 ShellRoot {
     id: harness
 
+    Loader {
+        id: serviceLoader
+        source: Quickshell.env("LISTEN_DIR") + "/Service.qml"
+    }
+
     FloatingWindow {
         id: window
         implicitWidth: 520
@@ -35,6 +40,7 @@ ShellRoot {
         // Property names and fallbacks match plugins/bar/Bar.qml.
         QtObject {
             id: stubBar
+            property var shell: stubShell
 
             property string fontFamily: Style.font.family
             property color themeForeground: Color.bar.text
@@ -84,6 +90,13 @@ ShellRoot {
             }
             function switchPanelFrom(panel, direction) {
                 return false;
+            }
+        }
+
+        QtObject {
+            id: stubShell
+            function serviceFor(pluginId) {
+                return pluginId === "nille.listen" ? serviceLoader.item : null;
             }
         }
 

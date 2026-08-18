@@ -34,6 +34,13 @@ Item {
             verify(skipped.indexOf("--no-mpris") > 0);
         }
 
+        function test_streaming_is_only_added_when_asked() {
+            var plain = Model.identifyArgs(helper, "desktop", 12, false, false);
+            compare(plain.indexOf("--stream"), -1);
+            var live = Model.identifyArgs(helper, "desktop", 12, false, true);
+            verify(live.indexOf("--stream") > 0);
+        }
+
         function test_an_empty_source_is_omitted_rather_than_passed_empty() {
             // `--source ""` reaches the helper as a request for a node named "", which
             // resolve_source answers with "unknown source: " rather than the default.
@@ -144,6 +151,15 @@ Item {
             var argv = Model.microphoneSettingArgs("nille.listen", "bluez_input.04:C8:B0:2F:83:FB");
             compare(argv[argv.length - 3], Model.MICROPHONE_KEY);
             compare(argv[argv.length - 2], '"bluez_input.04:C8:B0:2F:83:FB"');
+        }
+
+        function test_a_notification_value_is_written_as_a_boolean() {
+            var enabled = Model.notificationSettingArgs("nille.listen", true);
+            compare(enabled[enabled.length - 3], Model.NOTIFICATIONS_KEY);
+            compare(enabled[enabled.length - 2], "true");
+
+            var disabled = Model.notificationSettingArgs("nille.listen", false);
+            compare(disabled[disabled.length - 2], "false");
         }
 
         function test_the_key_is_not_one_the_bar_reserves() {

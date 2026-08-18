@@ -13,4 +13,5 @@ ln -s "$shell_dir/Commons" "$shim/qs/Commons"
 
 /usr/lib/qt6/bin/qmllint -I "$shim" \
   "$root/Panel.qml" \
+  "$root/Service.qml" \
   "$root/tests/harness/shell.qml"

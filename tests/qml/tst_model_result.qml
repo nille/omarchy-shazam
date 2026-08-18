@@ -190,14 +190,15 @@ Item {
         function test_every_background_outcome_notifies() {
             var replies = [matchReply(), noMatchReply(), silenceReply(), errorReply(), null];
             for (var i = 0; i < replies.length; i++)
-                compare(Model.notifyArgs(replies[i])[0], "notify-send");
+                compare(Model.notifyArgs(replies[i])[0], "omarchy-notification-send");
         }
 
         function test_the_notification_carries_the_track() {
             var argv = Model.notifyArgs(matchReply());
-            compare(argv[0], "notify-send");
+            compare(argv[0], "omarchy-notification-send");
             compare(argv[argv.length - 2], "Airbag");
             verify(argv[argv.length - 1].indexOf("Radiohead") === 0);
+            verify(argv.indexOf("--exec") > 0);
         }
 
         function test_the_body_says_where_the_answer_came_from() {
@@ -215,7 +216,7 @@ Item {
 
         function test_failures_are_actionable() {
             var argv = Model.notifyArgs(errorReply());
-            verify(argv[2].indexOf("dialog-warning") >= 0);
+            verify(argv.indexOf("-g") > 0);
             compare(argv[argv.length - 2], "Could not listen");
             verify(argv[argv.length - 1].length > 0);
         }

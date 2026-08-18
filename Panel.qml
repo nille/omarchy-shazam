@@ -25,6 +25,13 @@ Panel {
     // rather than the last copy you installed.
     readonly property string pluginDir: Quickshell.env("LISTEN_DIR") || (Quickshell.env("HOME") + "/.config/omarchy/plugins/nille.listen")
     readonly property string helper: pluginDir + "/scripts/listen"
+    readonly property var recognition: bar && bar.shell && bar.shell.serviceFor ? bar.shell.serviceFor(moduleName) : null
+    onRecognitionChanged: {
+        if (recognition) {
+            recognition.panelOpen = opened;
+            recognition.notificationsEnabled = shownNotifications;
+        }
+    }
 
     // ---------------------------------------------------------------- theme
 
@@ -45,37 +52,39 @@ Panel {
     // The last reply from `identify`, parsed. Null means nothing has been asked yet,
     // which is a different thing from an answer of "no match" and is drawn
     // differently — see Model.resultKind.
-    property var result: null
     property var history: []
     property var sources: []
-    property string lastError: ""
-
-    property bool listening: false
-    property bool discardIdentifyReply: false
-    property int elapsedMs: 0
-    property int activeSeconds: Model.DEFAULT_SECONDS
-    property bool activeMic: false
-    property string activeSource: "desktop"
-    readonly property string phase: Model.listenPhase(elapsedMs, activeSeconds)
-    readonly property real progress: Model.progressFraction(elapsedMs, activeSeconds)
+    readonly property var result: recognition ? recognition.result : null
+    readonly property string lastError: recognition ? recognition.lastError : ""
+    readonly property bool listening: recognition ? recognition.listening : false
+    readonly property int elapsedMs: recognition ? recognition.elapsedMs : 0
+    readonly property int activeSeconds: recognition ? recognition.activeSeconds : Model.DEFAULT_SECONDS
+    readonly property bool activeMic: recognition ? recognition.activeMic : false
+    readonly property string activeSource: recognition ? recognition.activeSource : "desktop"
+    readonly property string phase: recognition ? recognition.phase : "recording"
+    readonly property real progress: recognition ? recognition.progress : 0
     readonly property bool hasMatch: Model.resultKind(result) === "match"
 
     readonly property int clipSeconds: Model.clampSeconds(setting("clipSeconds", Model.DEFAULT_SECONDS))
     readonly property bool micSource: String(setting(Model.SOURCE_KEY, "desktop")) === "mic"
     readonly property string microphoneSource: String(setting(Model.MICROPHONE_KEY, ""))
+    readonly property bool notificationsEnabled: setting(Model.NOTIFICATIONS_KEY, true) !== false
 
-    // Optimistic overrides for the two persisted controls, covering the round trip
+    // Optimistic overrides for the persisted controls, covering the round trip
     // out to `omarchy-shell` and back as a settings property change. Fast, but not
     // instant, and a chip that stays put for a beat after being clicked reads as
     // broken. Null means "no override"; cleared as soon as the real setting agrees.
     property var pendingSeconds: null
     property var pendingSource: null
     property var pendingMicrophone: null
+    property var pendingNotifications: null
+    property var settingsPopupControl: null
 
     readonly property int shownSeconds: pendingSeconds !== null ? pendingSeconds : clipSeconds
     readonly property bool shownMic: pendingSource !== null ? pendingSource : micSource
     readonly property string configuredMicrophone: pendingMicrophone !== null ? pendingMicrophone : microphoneSource
     readonly property string shownMicrophone: Model.selectedMicrophone(sources, configuredMicrophone)
+    readonly property bool shownNotifications: pendingNotifications !== null ? pendingNotifications : notificationsEnabled
 
     // Guarded on the raw settings rather than on the shown values, which the
     // overrides themselves feed — comparing against those would always agree and
@@ -92,6 +101,14 @@ Panel {
         if (pendingMicrophone !== null && pendingMicrophone === microphoneSource)
             pendingMicrophone = null;
     }
+    onNotificationsEnabledChanged: {
+        if (pendingNotifications !== null && pendingNotifications === notificationsEnabled)
+            pendingNotifications = null;
+    }
+    onShownNotificationsChanged: {
+        if (recognition)
+            recognition.notificationsEnabled = shownNotifications;
+    }
 
     Timer {
         id: pendingTimeout
@@ -100,27 +117,27 @@ Panel {
             root.pendingSeconds = null;
             root.pendingSource = null;
             root.pendingMicrophone = null;
+            root.pendingNotifications = null;
         }
     }
 
     // ---------------------------------------------------------------- cursor
     //
-    // One flat list, walked with j/k: the two chip rows at the top, then the button,
-    // then one row per history entry. Chip rows take h/l rather than j/k, matching
-    // every other panel in the shell.
+    // One flat list, walked with j/k: source, microphone, settings, the button,
+    // then one row per history entry.
     property bool cursorActive: false
     property int selectedIndex: 0
 
     readonly property int rowSource: 0
     readonly property int rowMicrophone: 1
-    readonly property int rowClip: 2
+    readonly property int rowSettings: 2
     readonly property int rowButton: 3
     readonly property int historyBase: 4
     readonly property int rowCount: historyBase + history.length
 
     readonly property bool sourceHasCursor: cursorActive && selectedIndex === rowSource
     readonly property bool microphoneHasCursor: cursorActive && selectedIndex === rowMicrophone
-    readonly property bool clipHasCursor: cursorActive && selectedIndex === rowClip
+    readonly property bool settingsHasCursor: cursorActive && selectedIndex === rowSettings
     readonly property bool buttonHasCursor: cursorActive && selectedIndex === rowButton
 
     function setCursor(index) {
@@ -139,16 +156,12 @@ Panel {
             selectedIndex = 0;
     }
 
-    // h/l on the two chip rows, and nothing anywhere else: the button and the
-    // history rows have exactly one action each, so a horizontal press there should
-    // do nothing rather than something arbitrary.
+    // h/l changes the source switch. Other rows have one primary action.
     function adjustHorizontal(dx) {
         if (listening)
             return;
         if (selectedIndex === rowSource)
             setSource(dx > 0);
-        else if (selectedIndex === rowClip)
-            stepClip(dx);
     }
 
     function activateCursor() {
@@ -156,8 +169,8 @@ Panel {
             setSource(!shownMic);
         else if (selectedIndex === rowMicrophone && micDropdown.options.length)
             micDropdown.toggle();
-        else if (selectedIndex === rowClip)
-            stepClip(1);
+        else if (selectedIndex === rowSettings)
+            toggleSettings();
         else if (selectedIndex === rowButton)
             listening ? cancel() : identify();
         else
@@ -176,33 +189,23 @@ Panel {
 
     // ---------------------------------------------------------------- actions
 
-    function beginIdentify(mic) {
-        if (listening || identifyProc.running)
+    function beginIdentify(mic, streaming) {
+        if (!recognition || listening)
             return;
-        lastError = "";
-        activeMic = !!mic;
-        activeSource = activeMic ? shownMicrophone : "desktop";
-        activeSeconds = shownSeconds;
-        discardIdentifyReply = false;
-        listening = true;
-        elapsedMs = 0;
-        listenClock.restart();
-        identifyProc.command = Model.identifyArgs(helper, activeSource, activeSeconds, activeMic);
-        identifyProc.running = true;
+        recognition.beginIdentify(mic, shownSeconds, shownMicrophone, !!streaming);
     }
 
     function identify() {
-        beginIdentify(shownMic);
+        beginIdentify(shownMic, false);
+    }
+
+    function instantIdentify() {
+        beginIdentify(shownMic, true);
     }
 
     function cancel() {
-        if (!listening && !identifyProc.running)
-            return;
-        discardIdentifyReply = true;
-        if (identifyProc.running)
-            identifyProc.signal(15);
-        listening = false;
-        listenClock.stop();
+        if (recognition)
+            recognition.cancel();
     }
 
     function setSource(mic) {
@@ -232,6 +235,23 @@ Panel {
         pendingSeconds = next;
         pendingTimeout.restart();
         Quickshell.execDetached(Model.secondsSettingArgs(moduleName, next));
+    }
+
+    function setNotificationsEnabled(enabled) {
+        var next = !!enabled;
+        if (shownNotifications === next)
+            return;
+        pendingNotifications = next;
+        pendingTimeout.restart();
+        if (recognition)
+            recognition.notificationsEnabled = next;
+        Quickshell.execDetached(Model.notificationSettingArgs(moduleName, next));
+    }
+
+    function toggleSettings() {
+        if (!settingsPopupControl)
+            return;
+        settingsPopupControl.opened ? settingsPopupControl.close() : settingsPopupControl.open();
     }
 
     // Wraps, because the list is three items long: a chip row that stops at the end
@@ -274,29 +294,6 @@ Panel {
         Quickshell.execDetached(["xdg-open", Model.searchUrl(track)]);
     }
 
-    function publishResult(raw) {
-        if (discardIdentifyReply)
-            return;
-        listening = false;
-        listenClock.stop();
-        var reply = Model.parseReply(raw);
-        result = reply;
-        lastError = Model.resultKind(reply) === "error" ? Model.replyError(reply) : "";
-
-        // A closed panel always gets an outcome notification. Without one, silence,
-        // no-match and setup failures make the primary keybinding workflow look dead.
-        if (!opened) {
-            var argv = Model.notifyArgs(reply);
-            if (argv)
-                Quickshell.execDetached(argv);
-        }
-
-        // The helper writes history itself, so the list is a read rather than a local
-        // append — which also means a match found from a keybinding shows up in the
-        // panel next time it opens.
-        refresh();
-    }
-
     function publishHistory(raw) {
         var reply = Model.parseReply(raw);
         if (reply === null || !reply.ok)
@@ -319,40 +316,25 @@ Panel {
     // answer to. `now` is deliberately not called here either — see the MPRIS note
     // in the helper: it is the fast path *inside* identify, not a status line.
     onOpenedChanged: {
+        if (recognition)
+            recognition.panelOpen = opened;
         if (opened) {
             refresh();
             refreshSources();
             cursorActive = false;
             selectedIndex = rowButton;
         } else {
-            // A failure is not worth carrying to the next open — the next thing anyone
-            // does is press the button again, and a stale error above a fresh attempt
-            // reads as the attempt failing. A match stays, because it is the answer.
-            if (!Model.resultSticky(result))
-                result = null;
-            lastError = "";
+            if (settingsPopupControl)
+                settingsPopupControl.close();
+            if (recognition)
+                recognition.clearTransient();
         }
     }
 
-    Timer {
-        id: listenClock
-        interval: 100
-        repeat: true
-        running: false
-        onTriggered: {
-            root.elapsedMs += interval;
-            // A listen that has outrun every timeout the helper could impose is a helper
-            // that died without printing anything. Without this the panel would say
-            // "Listening…" until the shell restarts.
-            if (Model.listenExpired(root.elapsedMs)) {
-                root.discardIdentifyReply = true;
-                if (identifyProc.running)
-                    identifyProc.signal(15);
-                root.listening = false;
-                root.lastError = "the helper stopped without answering";
-                root.result = null;
-                stop();
-            }
+    Connections {
+        target: root.recognition
+        function onHistoryRevisionChanged() {
+            root.refresh();
         }
     }
 
@@ -381,6 +363,9 @@ Panel {
         // arrives as a notification. Everything else here is secondary.
         function identify(): void {
             root.identify();
+        }
+        function instant(): void {
+            root.instantIdentify();
         }
         function cancel(): void {
             root.cancel();
@@ -423,33 +408,10 @@ Panel {
     }
 
     function identifyFrom(mic) {
-        beginIdentify(mic);
+        beginIdentify(mic, false);
     }
 
     // ---------------------------------------------------------------- processes
-
-    Process {
-        id: identifyProc
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.publishResult(text)
-        }
-        onExited: function (exitCode) {
-            // The helper prints JSON and exits 0 for every outcome it can describe,
-            // including no match and no source — so a nonzero exit means it never ran
-            // and publishResult never fired. Without this the panel says "Listening…"
-            // forever over a helper that is already gone.
-            //
-            // Guarded on `listening` because cancel() kills the process on purpose, and
-            // that is not a fault to report.
-            if (exitCode !== 0 && root.listening && !root.discardIdentifyReply) {
-                root.listening = false;
-                listenClock.stop();
-                root.result = null;
-                root.lastError = "helper not runnable — chmod +x scripts/listen";
-            }
-        }
-    }
 
     Process {
         id: historyProc
@@ -487,17 +449,19 @@ Panel {
         foreground: root.bar ? root.bar.barForeground : Color.foreground
         tooltipText: {
             if (root.listening)
-                return "Listen — " + Model.phaseLabel(root.phase);
+                return "Omarchy Shazam Widget - " + Model.phaseLabel(root.phase);
             if (root.hasMatch)
-                return "Listen — " + Model.trackTitle(root.result.track) + " · " + Model.trackSubtitle(root.result.track);
-            return "Listen — identify what is playing";
+                return "Omarchy Shazam Widget - " + Model.trackTitle(root.result.track) + " · " + Model.trackSubtitle(root.result.track);
+            return "Omarchy Shazam Widget - left click opens, right click listens instantly";
         }
 
-        // Middle-click identifies without opening the panel, the same gesture the
-        // keybinding uses. Right-click is deliberately not bound: there is no second
-        // action here worth a hidden button, and the panel is one left-click away.
+        // Middle-click runs the configured fixed-length lookup without opening the
+        // panel. Right-click uses SongRec's live recognizer and returns on its first
+        // match; pressing it again cancels the active lookup.
         onPressed: function (buttonCode) {
-            if (buttonCode === Qt.MiddleButton)
+            if (buttonCode === Qt.RightButton)
+                root.listening ? root.cancel() : root.instantIdentify();
+            else if (buttonCode === Qt.MiddleButton)
                 root.identify();
             else
                 root.toggle();
@@ -522,7 +486,7 @@ Panel {
         PanelKeyCatcher {
             id: keyCatcher
             anchors.fill: parent
-            blocked: micDropdown.popupOpen
+            blocked: micDropdown.popupOpen || (root.settingsPopupControl && root.settingsPopupControl.opened)
 
             onMoveRequested: function (dx, dy) {
                 if (!root.cursorActive) {
@@ -551,6 +515,8 @@ Panel {
                     root.setSource(!root.shownMic);
                 else if (key === "r")
                     root.refresh();
+                else if (key === "s")
+                    root.toggleSettings();
                 else if (key === "o") {
                     var entry = root.historyEntryAt(root.selectedIndex);
                     root.openTrack(entry ? entry : (root.hasMatch ? root.result.track : null));
@@ -559,9 +525,9 @@ Panel {
 
             // ---------------------------------------------------------------- pinned
             //
-            // The hero, the source and clip chips, and the button — everything that is
-            // not the history. A sibling of the ScrollView so a long history cannot
-            // scroll the button away: it is the one control this panel exists for.
+            // The hero, source controls and button — everything that is not history.
+            // A sibling of the ScrollView so a long history cannot scroll the primary
+            // action away.
             Column {
                 id: pinnedColumn
                 anchors.top: parent.top
@@ -578,18 +544,35 @@ Panel {
                 PanelHero {
                     id: heroRow
                     width: parent.width
-                    title: root.listening ? Model.phaseLabel(root.phase) : (root.result ? Model.resultTitle(root.result) : "Listen")
+                    title: root.listening ? Model.phaseLabel(root.phase) : (root.result ? Model.resultTitle(root.result) : "Omarchy Shazam Widget")
                     meta: root.listening ? (root.activeMic ? "Listening to " + Model.microphoneLabel(root.sources, root.activeSource) : Model.sourceHint(false)) : (root.result ? Model.resultMeta(root.result) : "What is playing?")
                     detail: ""
                     foreground: root.foreground
                     fontFamily: root.fontFamily
 
                     iconComponent: Component {
-                        Text {
-                            text: Model.barIcon(root.listening, root.hasMatch)
-                            color: Model.resultKind(root.result) === "error" && !root.listening ? root.urgent : root.foreground
-                            font.family: root.fontFamily
-                            font.pixelSize: Style.font.display
+                        Item {
+                            implicitWidth: Style.space(48)
+                            implicitHeight: Style.space(48)
+
+                            Image {
+                                id: artwork
+                                anchors.fill: parent
+                                source: root.hasMatch && root.recognition && root.recognition.artworkSource ? root.recognition.artworkSource : (root.hasMatch && Model.trackHasArt(root.result.track) ? String(root.result.track.art) : "")
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                cache: false
+                                visible: status === Image.Ready
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !artwork.visible
+                                text: Model.barIcon(root.listening, root.hasMatch)
+                                color: Model.resultKind(root.result) === "error" && !root.listening ? root.urgent : root.foreground
+                                font.family: root.fontFamily
+                                font.pixelSize: Style.font.display
+                            }
 
                             // A pulse rather than a spinner: there is no progress to report
                             // through the network half of a listen, and a spinner that stalls at
@@ -618,13 +601,111 @@ Panel {
                     // the next question is always somewhere else — the album, the rest of
                     // the artist, a video.
                     trailingControl: Component {
-                        PanelActionButton {
-                            iconText: "\u{F03CC}"  // md-open-in-new
-                            tooltipText: "Open in a browser"
-                            visible: root.hasMatch && !root.listening
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: root.openTrack(root.result.track)
+                        Row {
+                            spacing: Style.spacing.xs
+
+                            PanelActionButton {
+                                iconText: "\u{F03CC}"  // md-open-in-new
+                                tooltipText: "Open in a browser"
+                                visible: root.hasMatch && !root.listening
+                                foreground: root.foreground
+                                fontFamily: root.fontFamily
+                                onClicked: root.openTrack(root.result.track)
+                            }
+
+                            PanelActionButton {
+                                id: settingsAction
+                                iconText: "\u{F0493}"  // md-cog
+                                tooltipText: "Recognition settings"
+                                hasCursor: root.settingsHasCursor
+                                foreground: root.foreground
+                                fontFamily: root.fontFamily
+                                onHovered: function (on) {
+                                    if (on)
+                                        root.setCursor(root.rowSettings);
+                                }
+                                onClicked: root.toggleSettings()
+
+                                Popup {
+                                    id: settingsPopup
+                                    x: settingsAction.width - width
+                                    y: settingsAction.height + Style.spacing.xs
+                                    width: Style.space(280)
+                                    padding: Style.spacing.md
+                                    focus: true
+                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                                    onOpened: clipGroup.forceActiveFocus()
+                                    onClosed: Qt.callLater(function () {
+                                        keyCatcher.forceActiveFocus();
+                                    })
+                                    Component.onCompleted: root.settingsPopupControl = settingsPopup
+                                    Component.onDestruction: {
+                                        if (root.settingsPopupControl === settingsPopup)
+                                            root.settingsPopupControl = null;
+                                    }
+
+                                    background: BorderSurface {
+                                        color: Color.popups.background
+                                        borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+                                        radius: Style.cornerRadius
+                                    }
+
+                                    contentItem: Column {
+                                        id: settingsColumn
+                                        spacing: Style.spacing.md
+
+                                        PanelSectionHeader {
+                                            text: "RECOGNITION SETTINGS"
+                                            foreground: root.foreground
+                                            fontFamily: root.fontFamily
+                                        }
+
+                                        Item {
+                                            width: parent.width
+                                            implicitHeight: Math.max(clipSettingsLabel.implicitHeight, clipGroup.implicitHeight)
+
+                                            Text {
+                                                id: clipSettingsLabel
+                                                anchors.left: parent.left
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: "Clip length"
+                                                color: root.foreground
+                                                font.family: root.fontFamily
+                                                font.pixelSize: Style.font.bodySmall
+                                            }
+
+                                            ButtonGroup {
+                                                id: clipGroup
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                enabled: !root.listening
+                                                opacity: enabled ? 1 : 0.5
+                                                spacing: Style.spacing.sm
+                                                options: Model.clipOptions(root.shownSeconds)
+                                                value: String(root.shownSeconds)
+                                                foreground: root.foreground
+                                                accent: root.accent
+                                                background: Color.popups.background
+                                                fontFamily: root.fontFamily
+                                                fontSize: Style.font.caption
+                                                onChanged: function (value) {
+                                                    root.setClipSeconds(Number(value));
+                                                }
+                                            }
+                                        }
+
+                                        Toggle {
+                                            width: parent.width
+                                            label: "Notifications"
+                                            checked: root.shownNotifications
+                                            foreground: root.foreground
+                                            accent: root.accent
+                                            fontFamily: root.fontFamily
+                                            onClicked: root.setNotificationsEnabled(!root.shownNotifications)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -790,63 +871,6 @@ Panel {
                     }
                 }
 
-                // ---------- Clip length ----------
-                CursorSurface {
-                    id: clipRow
-                    width: parent.width
-                    implicitHeight: clipInner.implicitHeight + Style.spacing.controlGap
-                    hasCursor: root.clipHasCursor
-                    foreground: root.foreground
-                    accent: root.accent
-                    fill: root.hoverFill
-                    currentFill: root.selectedFill
-                    outline: false
-                    enabled: !root.listening
-                    opacity: enabled ? 1 : 0.5
-
-                    HoverHandler {
-                        onHoveredChanged: if (hovered)
-                            root.setCursor(root.rowClip)
-                    }
-
-                    Item {
-                        id: clipInner
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: Style.space(6)
-                        anchors.rightMargin: Style.space(6)
-                        anchors.verticalCenter: parent.verticalCenter
-                        implicitHeight: clipGroup.implicitHeight
-
-                        PanelSectionHeader {
-                            text: "CLIP"
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        ButtonGroup {
-                            id: clipGroup
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Style.spacing.sm
-                            options: Model.clipOptions(root.shownSeconds)
-                            value: String(root.shownSeconds)
-                            foreground: root.foreground
-                            accent: root.accent
-                            background: root.bar ? root.bar.background : Color.background
-                            fontFamily: root.fontFamily
-                            fontSize: Style.font.caption
-                            focusable: false
-                            cursorIndex: -1
-                            onChanged: function (value) {
-                                root.setClipSeconds(Number(value));
-                            }
-                        }
-                    }
-                }
-
                 // ---------- The button ----------
                 Button {
                     id: identifyButton
@@ -916,6 +940,7 @@ Panel {
                             iconText: "\u{F01B4}"  // md-delete
                             tooltipText: "Clear history"
                             anchors.right: parent.right
+                            anchors.rightMargin: Style.space(6)
                             anchors.verticalCenter: parent.verticalCenter
                             foreground: root.foreground
                             fontFamily: root.fontFamily
