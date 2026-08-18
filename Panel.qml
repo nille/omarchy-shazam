@@ -689,7 +689,7 @@ Panel {
                             root.setCursor(root.rowSource)
                     }
 
-                    ButtonGroup {
+                    Row {
                         id: sourceGroup
                         anchors.left: parent.left
                         anchors.right: parent.right
@@ -697,20 +697,33 @@ Panel {
                         anchors.rightMargin: Style.space(6)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Style.spacing.sm
-                        options: Model.sourceOptions()
-                        value: Model.sourceAlias(root.shownMic)
-                        foreground: root.foreground
-                        accent: root.accent
-                        background: root.bar ? root.bar.background : Color.background
-                        fontFamily: root.fontFamily
-                        fontSize: Style.font.caption
-                        // Not a Tab stop and not on the j/k walk as chips: the row takes the
-                        // cursor as a unit and h/l moves within it, which is how every other
-                        // ButtonGroup in the shell's panels behaves.
-                        focusable: false
-                        cursorIndex: -1
-                        onChanged: function (value) {
-                            root.setSource(value === "mic");
+
+                        readonly property var options: Model.sourceOptions()
+
+                        Repeater {
+                            model: sourceGroup.options
+
+                            delegate: Button {
+                                required property var modelData
+                                required property int index
+
+                                width: (sourceGroup.width - sourceGroup.spacing) / 2
+                                text: String(modelData.label)
+                                iconText: String(modelData.icon || "")
+                                tooltipText: String(modelData.tooltip || "")
+                                selected: String(modelData.value) === Model.sourceAlias(root.shownMic)
+                                bordered: true
+                                foreground: root.foreground
+                                background: root.bar ? root.bar.background : Color.background
+                                accent: root.accent
+                                fontFamily: root.fontFamily
+                                fontSize: Style.font.caption
+                                onClicked: root.setSource(String(modelData.value) === "mic")
+                                onHovered: function (on) {
+                                    if (on)
+                                        root.setCursor(root.rowSource);
+                                }
+                            }
                         }
                     }
                 }
