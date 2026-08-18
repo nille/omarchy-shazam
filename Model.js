@@ -448,10 +448,9 @@ function buttonIcon(listening) {
 }
 
 function barIcon(listening, hasMatch) {
-  // The bar glyph is the affordance, so it changes for the state that matters:
-  // something is happening right now.
-  if (listening) return "\u{F0568}"
-  return hasMatch ? "\u{F075A}" : "\u{F075B}"
+  // Plain note at rest, microphone while capturing, check after a match.
+  if (listening) return "\u{F036C}"
+  return hasMatch ? "\u{F05E0}" : "\u{F0387}"
 }
 
 function progressFraction(elapsedMs, seconds) {

@@ -276,6 +276,9 @@ Item {
             var listening = Model.barIcon(true, false);
             var found = Model.barIcon(false, true);
             var idle = Model.barIcon(false, false);
+            compare(listening, "\u{F036C}");
+            compare(found, "\u{F05E0}");
+            compare(idle, "\u{F0387}");
             verify(listening !== idle);
             verify(found !== idle);
             compare(Model.barIcon(true, true), listening);
