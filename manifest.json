@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "nille.listen",
   "name": "Listen",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "author": "nille",
   "license": "MIT",
-  "description": "Identify the music that is playing — through the speakers or in the room — from the bar. No account and no API key.",
+  "description": "Identify music from desktop audio or a selected microphone, directly from the Omarchy bar. No account or API key.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Listen",
-    "description": "Identify what is playing, from this computer's own audio or from the microphone, and keep a list of what you have found.",
+    "description": "Identify what is playing from desktop audio or a selected microphone, with notifications and recent-match history.",
     "category": "Media",
     "aliases": ["listen", "shazam", "song", "track", "music", "identify",
                 "recognize", "what is playing", "now playing", "songrec"],
@@ -22,7 +22,8 @@
     "allowMultiple": false,
     "defaults": {
       "clipSeconds": 12,
-      "captureSource": "desktop"
+      "captureSource": "desktop",
+      "microphoneSource": ""
     },
     "schema": [
       {

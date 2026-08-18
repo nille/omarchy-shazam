@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+state="$(mktemp -d)"
+log="$(mktemp)"
+pid=""
+
+cleanup() {
+  [[ -z $pid ]] || kill "$pid" 2>/dev/null || true
+  [[ -z $pid ]] || wait "$pid" 2>/dev/null || true
+  rm -rf "$state" "$log"
+}
+trap cleanup EXIT
+
+mkdir -p "$state/omarchy-shazam"
+printf '%s\n' \
+  '{"version":1,"entries":[{"id":"smoke-1","title":"Airbag","artist":"Radiohead","at":1}]}' \
+  >"$state/omarchy-shazam/history.json"
+
+XDG_STATE_HOME="$state" "$here/run" --no-color >"$log" 2>&1 &
+pid=$!
+
+ready=0
+for _ in $(seq 1 100); do
+  if quickshell ipc --pid "$pid" show >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 0.05
+done
+(( ready )) || {
+  cat "$log" >&2
+  echo "harness did not expose IPC" >&2
+  exit 1
+}
+
+quickshell ipc --pid "$pid" call nille.listen open
+sleep 0.3
+
+if rg -n 'ReferenceError|TypeError|Required property .* was not initialized' "$log"; then
+  echo "panel emitted a QML runtime error" >&2
+  exit 1
+fi
+
+echo "Panel smoke test passed"

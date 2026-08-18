@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+shell_dir="${OMARCHY_PATH:-/usr/share/omarchy}/shell"
+
+shim="$(mktemp -d)"
+trap 'rm -rf "$shim"' EXIT
+mkdir -p "$shim/qs"
+ln -s "$shell_dir/Ui" "$shim/qs/Ui"
+ln -s "$shell_dir/Commons" "$shim/qs/Commons"
+
+env -u QT_QPA_PLATFORMTHEME \
+  QML_IMPORT_PATH="$shim${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}" \
+  QT_QPA_PLATFORM=offscreen \
+  QT_QUICK_BACKEND=software \
+  /usr/lib/qt6/bin/qmltestrunner -input "$here"

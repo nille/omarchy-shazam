@@ -25,8 +25,10 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import struct
 import tempfile
+import time
 import unittest
 import wave
 from unittest import mock
@@ -108,6 +110,34 @@ class TestSources(unittest.TestCase):
         rows = listen.parse_sources("garbage\n\n52\tname.monitor", None)
         self.assertEqual([r["name"] for r in rows], ["name.monitor"])
 
+    def test_structured_sources_include_descriptions_and_separate_defaults(self):
+        raw = json.dumps([
+            {
+                "name": "speakers.monitor",
+                "description": "Laptop speakers monitor",
+                "properties": {},
+            },
+            {
+                "name": "laptop.mic",
+                "description": "Laptop microphone",
+                "properties": {},
+            },
+            {
+                "name": "buds.mic",
+                "properties": {"device.description": "Pixel Buds"},
+            },
+        ])
+        rows = listen.parse_source_details(
+            raw, "speakers.monitor", "buds.mic")
+        self.assertEqual([r["description"] for r in rows],
+                         ["Laptop speakers monitor", "Laptop microphone", "Pixel Buds"])
+        self.assertTrue(rows[0]["default"])
+        self.assertFalse(rows[1]["default"])
+        self.assertTrue(rows[2]["default"])
+
+    def test_malformed_structured_source_output_is_empty(self):
+        self.assertEqual(listen.parse_source_details("not json", None, None), [])
+
 
 class TestResolveSource(unittest.TestCase):
     ROWS = [
@@ -132,6 +162,14 @@ class TestResolveSource(unittest.TestCase):
 
     def test_mic_takes_the_first_non_monitor(self):
         self.assertEqual(self.resolve("mic"), ("mic.source", ""))
+
+    def test_mic_prefers_the_default_microphone(self):
+        rows = [
+            {"name": "sink.monitor", "monitor": True, "default": True},
+            {"name": "first.mic", "monitor": False, "default": False},
+            {"name": "default.mic", "monitor": False, "default": True},
+        ]
+        self.assertEqual(self.resolve("mic", rows), ("default.mic", ""))
 
     def test_an_explicit_node_name_is_honoured(self):
         self.assertEqual(self.resolve("other.monitor"), ("other.monitor", ""))
@@ -262,6 +300,16 @@ class TestIdentifyFile(unittest.TestCase):
         # Defensive: nothing on stdout and nothing on stderr means we learned
         # nothing, which is closer to "no match" than to a fault worth showing.
         self.assertEqual(self.identify(0, "", ""), ({}, ""))
+
+    def test_a_nonzero_exit_without_stderr_is_still_an_error(self):
+        track, err = self.identify(7, "", "")
+        self.assertEqual(track, {})
+        self.assertIn("status 7", err)
+
+    def test_nonempty_unknown_output_is_not_reported_as_no_match(self):
+        track, err = self.identify(0, '{"new_shape": true}', "")
+        self.assertEqual(track, {})
+        self.assertIn("unsupported", err)
 
 
 # ---------------------------------------------------------------------- MPRIS
@@ -494,6 +542,13 @@ class TestHistory(unittest.TestCase):
                 json.dump({"entries": ["a string", {"title": "real"}, None]}, f)
             self.assertEqual([e["title"] for e in listen.load_history()], ["real"])
 
+    def test_a_malformed_previous_timestamp_does_not_break_remembering(self):
+        with HistoryTempDir():
+            listen.save_history([{"title": "T", "artist": "A", "at": "bad"}])
+            stored = listen.remember({"title": "T", "artist": "A"})
+            self.assertIn("id", stored)
+            self.assertEqual(len(listen.load_history()), 2)
+
 
 # --------------------------------------------------------------- subcommands
 #
@@ -571,6 +626,16 @@ class TestSubcommandContract(unittest.TestCase):
             rc, payload = self.invoke(["identify", "--no-mpris"])
         mp.assert_not_called()
         self.assertEqual(payload["error"], "boom")
+
+    def test_microphone_and_explicit_sources_skip_mpris(self):
+        for source in ("mic", "named.monitor"):
+            with mock.patch.object(listen, "mpris_now_playing") as mp, \
+                 mock.patch.object(listen, "resolve_source",
+                                   return_value=(source, "")), \
+                 mock.patch.object(listen, "record", return_value="captured"):
+                rc, payload = self.invoke(["identify", "--source", source])
+            mp.assert_not_called()
+            self.assertEqual(payload["error"], "captured")
 
     def test_silence_short_circuits_before_the_network(self):
         with mock.patch.object(listen, "mpris_now_playing", return_value={}), \
@@ -661,6 +726,21 @@ class TestRunHelper(unittest.TestCase):
     def test_output_is_captured_as_text(self):
         rc, out, _ = listen.run(["printf", "hello"], timeout=5)
         self.assertEqual((rc, out), (0, "hello"))
+
+    def test_stopping_a_process_terminates_its_whole_group(self):
+        process = subprocess.Popen(
+            ["bash", "-c", "sleep 30 & echo $!; wait"],
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        child = int(process.stdout.readline().strip())
+        listen._stop_process(process)
+
+        deadline = time.monotonic() + 1
+        while os.path.exists(f"/proc/{child}") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(os.path.exists(f"/proc/{child}"))
 
 
 if __name__ == "__main__":

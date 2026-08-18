@@ -25,6 +25,7 @@ var LISTEN_TIMEOUT_MS = 60000
 // sourceSettingArgs for what happens if it is used anyway. Panel.qml reads the
 // same constant, so the manifest, the read and the write cannot drift apart.
 var SOURCE_KEY = "captureSource"
+var MICROPHONE_KEY = "microphoneSource"
 
 // ---------------------------------------------------------------- subprocess
 //
@@ -88,6 +89,10 @@ function sourceSettingArgs(moduleName, mic) {
   return settingArgs(moduleName, SOURCE_KEY, JSON.stringify(sourceAlias(mic)))
 }
 
+function microphoneSettingArgs(moduleName, source) {
+  return settingArgs(moduleName, MICROPHONE_KEY, JSON.stringify(String(source || "")))
+}
+
 // ---------------------------------------------------------------- notification
 //
 // A match found from a keybinding has nowhere to go: the panel is shut, and the
@@ -95,17 +100,34 @@ function sourceSettingArgs(moduleName, mic) {
 // the whole answer for that path, and it is also the only way the result survives
 // long enough to read while you are doing something else.
 //
-// Only ever sent for a match. "No match" from a keybinding is worth nothing as a
-// desktop notification — you already know you pressed the key — and a failure
-// notification for a source misconfiguration would fire on every press.
 function notifyArgs(reply) {
-  if (resultKind(reply) !== "match") return null
-  var track = reply.track
-  var body = trackSubtitle(track)
-  var via = trackVia(track)
-  if (via) body = body ? body + "\n" + via : via
-  return ["notify-send", "--app-name=Listen", "--icon=folder-music",
-          "--expire-time=8000", trackTitle(track), body]
+  var kind = resultKind(reply)
+  var title = ""
+  var body = ""
+  var icon = "folder-music"
+
+  if (kind === "match") {
+    var track = reply.track
+    title = trackTitle(track)
+    body = trackSubtitle(track)
+    var via = trackVia(track)
+    if (via) body = body ? body + "\n" + via : via
+  } else if (kind === "silence") {
+    title = "Nothing playing"
+    body = resultDetail(reply)
+    icon = "audio-volume-muted"
+  } else if (kind === "nomatch") {
+    title = "No match"
+    body = resultDetail(reply)
+    icon = "folder-music"
+  } else {
+    title = "Could not listen"
+    body = replyError(reply)
+    icon = "dialog-warning"
+  }
+
+  return ["notify-send", "--app-name=Listen", "--icon=" + icon,
+          "--expire-time=8000", title, body]
 }
 
 // ------------------------------------------------------------------- options
@@ -115,10 +137,17 @@ function notifyArgs(reply) {
 // "undefined" and every chip reports that on click, which is a bug the PIXY
 // plugin shipped once and is not worth rediscovering.
 
-function clipOptions() {
+function clipOptions(currentSeconds) {
+  var values = CLIP_SECONDS.slice()
+  var current = clampSeconds(currentSeconds)
+  if (values.indexOf(current) < 0) {
+    values.push(current)
+    values.sort(function(a, b) { return a - b })
+  }
+
   var out = []
-  for (var i = 0; i < CLIP_SECONDS.length; i++) {
-    var s = CLIP_SECONDS[i]
+  for (var i = 0; i < values.length; i++) {
+    var s = values[i]
     out.push({
       value: String(s),
       label: s + "s",
@@ -126,6 +155,18 @@ function clipOptions() {
     })
   }
   return out
+}
+
+function nextClipSeconds(seconds, direction) {
+  var current = clampSeconds(seconds)
+  if (direction > 0) {
+    for (var i = 0; i < CLIP_SECONDS.length; i++)
+      if (CLIP_SECONDS[i] > current) return CLIP_SECONDS[i]
+    return CLIP_SECONDS[0]
+  }
+  for (var j = CLIP_SECONDS.length - 1; j >= 0; j--)
+    if (CLIP_SECONDS[j] < current) return CLIP_SECONDS[j]
+  return CLIP_SECONDS[CLIP_SECONDS.length - 1]
 }
 
 function sourceOptions() {
@@ -199,6 +240,13 @@ function resultDetail(reply) {
     case "nomatch": return "Shazam did not recognize it"
     default: return replyError(reply)
   }
+}
+
+function resultMeta(reply) {
+  var detail = resultDetail(reply)
+  if (resultKind(reply) !== "match") return detail
+  var via = trackVia(reply.track)
+  return via ? (detail ? detail + " · " + via : via) : detail
 }
 
 // Whether the result is worth keeping on screen. A match stays until replaced; a
@@ -285,6 +333,50 @@ function defaultSourceName(reply) {
   return rows.length ? rows[0].name : ""
 }
 
+function microphoneRows(rows) {
+  var out = []
+  if (!rows) return out
+  for (var i = 0; i < rows.length; i++)
+    if (!rows[i].monitor) out.push(rows[i])
+  return out
+}
+
+function selectedMicrophone(rows, configured) {
+  var microphones = microphoneRows(rows)
+  var wanted = String(configured || "")
+  for (var i = 0; i < microphones.length; i++)
+    if (microphones[i].name === wanted) return wanted
+
+  // Preserve a stored preference while the source query is still in flight.
+  // Once a non-empty list arrives, an unplugged device falls back to the system
+  // default so the next Identify press still records something useful.
+  if (!microphones.length && wanted) return wanted
+  for (var j = 0; j < microphones.length; j++)
+    if (microphones[j]["default"]) return microphones[j].name
+  return microphones.length ? microphones[0].name : "mic"
+}
+
+function microphoneLabel(rows, name) {
+  var microphones = microphoneRows(rows)
+  for (var i = 0; i < microphones.length; i++) {
+    if (microphones[i].name !== name) continue
+    return microphones[i].description || microphones[i].name
+  }
+  return name && name !== "mic" ? name : "Microphone"
+}
+
+function microphoneOptions(rows) {
+  var microphones = microphoneRows(rows)
+  var out = []
+  for (var i = 0; i < microphones.length; i++) {
+    var row = microphones[i]
+    var label = row.description || row.name
+    if (row["default"]) label += " (system default)"
+    out.push({ value: String(row.name), label: String(label) })
+  }
+  return out
+}
+
 // --------------------------------------------------------------- the history
 
 function historyRows(reply) {
@@ -333,11 +425,11 @@ function relativeTime(at, now) {
 // the panel enters optimistically — before the helper has said anything — and
 // the rules for leaving it again are the fiddly part.
 
-function buttonLabel(listening) { return listening ? "Listening…" : "Identify" }
+function buttonLabel(listening) { return listening ? "Cancel" : "Identify" }
 
 function buttonIcon(listening) {
-  // md-radar while listening, md-music_note_search at rest.
-  return listening ? "\u{F0568}" : "\u{F1227}"
+  // md-stop-circle-outline while listening, md-music_note_search at rest.
+  return listening ? "\u{F0667}" : "\u{F1227}"
 }
 
 function barIcon(listening, hasMatch) {
@@ -370,21 +462,4 @@ function phaseLabel(phase) {
 // depend on hearing back.
 function listenExpired(elapsedMs) {
   return Number(elapsedMs) > LISTEN_TIMEOUT_MS
-}
-
-// ------------------------------------------------------------------- hints
-//
-// The keyboard line at the bottom of the panel. Assembled from state rather than
-// hardcoded per page, so a key that stops working cannot go on being advertised.
-
-function panelHints(hasHistory, listening) {
-  var keys = []
-  if (listening) {
-    keys.push("esc cancel")
-    return keys
-  }
-  keys.push("enter identify", "m source")
-  if (hasHistory) keys.push("j/k history", "x forget", "X clear")
-  keys.push("r refresh", "esc close")
-  return keys
 }

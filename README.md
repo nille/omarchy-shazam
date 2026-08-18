@@ -1,149 +1,170 @@
 # Listen for Omarchy
 
-Identify the music that is playing — from a bar widget that looks and behaves like the first-party
-ones.
+Identify music from desktop audio or a selected microphone, directly from the
+Omarchy bar. Listen checks MPRIS metadata first and falls back to Shazam through
+SongRec when the player does not already know the track.
 
-Press one key. It records a few seconds of whatever this computer is playing, or of the room, asks
-Shazam what it is, and tells you. No account, no API key, nothing to paste anywhere.
+![Listen panel showing a recognized track and recent history](preview.png)
 
-## What it does
+## Features
 
-- **Identifies what this computer is playing**, by listening to the audio output itself. Nothing is
-  routed, no loopback device is created, and no other app notices — every PipeWire sink already
-  publishes a `.monitor` source carrying what is played through it, and that is what gets recorded.
-- **Or identifies music in the room**, from the microphone. One switch, or the `m` key.
-- **Asks your media player first.** If something with MPRIS metadata is playing — a music player, a
-  podcast app — the answer is already on the bus, and it arrives instantly with no recording and no
-  network round trip. Only when no player knows the track does it record and ask Shazam. This is a
-  fast path and not a substitute: browsers routinely publish cover art and a duration but no title,
-  which is why there are two paths rather than one.
-- **Works from a keybinding, with no panel.** This is the point of the whole thing: by the time you
-  have found the mouse, the chorus is over. The answer arrives as a desktop notification, and it is
-  in the panel's list next time you open it.
-- **Keeps a list of what you have found**, with the artist, the album and how long ago. Click a row to
-  look it up, `x` to forget one, `X` to clear the lot.
-- **Honest about the four different answers.** "That's Airbag by Radiohead", "Shazam did not recognize
-  it", "nothing was audible on this computer" and "songrec is not installed" are four different
-  things with four different fixes, and the panel says which one happened. Three of them are a
-  *successful* listen, so a panel that only checked whether the helper worked would show the same
-  blank card for all three.
-- **Keyboard driven**, and **themed** — colors, font, rounding and borders all come from the active
-  Omarchy theme, so `omarchy theme set` restyles it live.
+- Identify audio playing on the computer through PipeWire monitor sources.
+- Identify music in the room from a selectable microphone.
+- Use MPRIS for instant, local results when a media player exposes metadata.
+- Fall back to SongRec/Shazam when recognition is needed.
+- Show matches and failures as desktop notifications when the panel is closed.
+- Keep a local, deduplicated history of the 50 most recent matches.
+- Support mouse, keyboard, middle-click, and Quickshell IPC workflows.
+- Follow the active Omarchy theme and shared panel UI conventions.
 
-## Install
+The microphone picker lists connected inputs by readable name, marks the system
+default, and remembers an explicit choice.
 
-```bash
-omarchy plugin add https://github.com/nille/omarchy-listen --enable
-```
+![Microphone input selector](docs/microphone-selector.png)
 
-`--enable` puts it straight into the bar's right section. Without it, add it later via **Omarchy menu
-→ Bar → Widgets**, or with:
+## Requirements
 
-```bash
-omarchy plugin enable nille.listen --section right
-```
+- Omarchy 4
+- `songrec` for Shazam recognition
+- `pipewire-pulse` for `parec` and source discovery
+- `libnotify` for background result notifications
+- systemd's `busctl` for the MPRIS fast path
+- Network access when SongRec needs to contact Shazam
 
-Then install SongRec, which is what does the actual recognition:
+Only SongRec normally needs installing on Omarchy:
 
 ```bash
 sudo pacman -S songrec
 ```
 
-That is the only dependency that is not already on an Omarchy box. `parec` comes with
-`pipewire-pulse`, `busctl` with systemd, and `notify-send` with `libnotify` — all three are already
-there.
+## Install
 
-No build step, no binary, no Python packages: the helper is a single standard-library script, which is
-what lets `omarchy plugin add` — which deliberately never runs plugin code or install hooks — set this
-up end to end.
-
-### A keybinding
-
-Add to `~/.config/hypr/bindings.conf`:
-
-```
-bindd = SUPER, N, Identify the music playing, global, quickshell:nille.listen:identify
+```bash
+omarchy plugin add https://github.com/nille/omarchy-shazam --enable
 ```
 
-`identify` uses whichever source the panel is set to. `desktop` and `mic` force one regardless, so two
-keys can cover both without a trip through settings.
+`--enable` places Listen in the right section of the bar. Without it, enable the
+widget later through **Omarchy Menu -> Bar -> Widgets** or:
 
-### Uninstall
+```bash
+omarchy plugin enable nille.listen --section right
+```
+
+No install hook or build step runs. The plugin is QML plus one Python
+standard-library helper.
+
+## Use
+
+Open the music-note icon in the bar, choose **This Computer** or **Microphone**,
+select a microphone when needed, choose the clip length, and press **Identify**.
+The button becomes **Cancel** while recording or looking up a track.
+
+Middle-clicking the bar icon identifies without opening the panel.
+
+### Keybinding
+
+Add this to `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + N", "Identify the music playing", "omarchy-shell nille.listen identify")
+```
+
+The `identify` IPC action uses the source selected in the panel. The `desktop`
+and `mic` actions force a source for separate keybindings:
+
+```lua
+o.bind("SUPER + N", "Identify desktop audio", "omarchy-shell nille.listen desktop")
+o.bind("SUPER + ALT + N", "Identify microphone audio", "omarchy-shell nille.listen mic")
+```
+
+### Panel keys
+
+| Key | Action |
+| --- | --- |
+| `enter` | Activate the selected control or open a selected track |
+| `esc` | Cancel an active lookup, otherwise close the panel |
+| `j` / `k` | Move through controls and history |
+| `h` / `l` | Change source or clip length |
+| `m` | Switch between desktop and microphone mode |
+| `o` | Open the selected or current match |
+| `x` | Forget the selected history entry |
+| `r` | Refresh history |
+
+Use the trash button beside **Recent** to clear all history.
+
+## Privacy and data
+
+MPRIS metadata stays local. Recognition clips are written to a temporary WAV,
+sent through SongRec's Shazam request, and deleted as soon as the lookup
+finishes or is cancelled. No account or API key is used.
+
+Match history is stored locally at:
+
+```text
+$XDG_STATE_HOME/omarchy-shazam/history.json
+```
+
+When `XDG_STATE_HOME` is unset, this resolves to
+`~/.local/state/omarchy-shazam/history.json`.
+
+SongRec is an unofficial Shazam client. It is not endorsed by Apple or Shazam,
+and recognition may stop working if the public service changes.
+
+## Uninstall
+
+Remove the plugin:
 
 ```bash
 omarchy plugin remove nille.listen
-rm -rf ~/.local/state/omarchy-shazam    # the history
 ```
 
-`plugin remove` also keeps a timestamped copy of the plugin directory beside it as
-`.nille.listen.bak.<stamp>`, which is Omarchy's doing rather than this plugin's — delete it once you
-are sure.
-
-## Keys
-
-| Key | Does |
-| --- | --- |
-| `enter` | Identify (or cancel one in progress) |
-| `esc` | Cancel a listen; close the panel otherwise |
-| `m` | Switch between this computer and the microphone |
-| `j` / `k` | Walk the rows |
-| `h` / `l` | Change the setting on the row |
-| `o` | Look up the selected track in a browser |
-| `x` / `X` | Forget one entry / all of them |
-| `r` | Re-read the list |
-
-Middle-clicking the bar icon identifies without opening the panel, the same as the keybinding.
-
-## The helper
-
-`scripts/listen` is the whole backend and works on its own:
+Optionally remove its generated match history:
 
 ```bash
-scripts/listen sources                       # what can be listened to
-scripts/listen now                           # what a media player reports, no network
-scripts/listen identify                      # record and identify
-scripts/listen identify --source mic --seconds 20
-scripts/listen identify --no-mpris           # always record, even if a player knows
-scripts/listen history
-scripts/listen forget --id abc123 | --all
+rm -rf ~/.local/state/omarchy-shazam
 ```
 
-Every subcommand prints one JSON object and exits 0 — including when it fails, where it prints
-`{"ok": false, "error": "..."}`. That is deliberate: the panel is a user interface, not an error
-handler, and a helper that exits nonzero and prints a traceback gives it nothing to display.
+The plugin does not modify system files or create background services. Omarchy
+may retain a timestamped backup beside the removed plugin directory.
 
-History lives in `$XDG_STATE_HOME/omarchy-shazam/history.json` (50 entries, oldest dropped).
+## Helper CLI
 
-## What it is not
+The backend can also be used directly:
 
-**SongRec is an unofficial Shazam client.** It reimplements the fingerprinting algorithm and queries
-Shazam's public API. It works and it needs no key, but it is not endorsed by Shazam or Apple, and it
-could stop working if that API changes. This plugin is a bar widget around it, and takes no position
-on either.
+```bash
+scripts/listen sources
+scripts/listen now
+scripts/listen identify
+scripts/listen identify --source mic --seconds 20
+scripts/listen identify --source bluez_input.XX:XX:XX:XX:XX:XX
+scripts/listen identify --no-mpris
+scripts/listen history
+scripts/listen forget --id abc123
+scripts/listen forget --all
+```
 
-**Identification needs the network.** The fingerprint is computed locally — about 50 ms — but matching
-happens at Shazam. Nothing is recorded to disk beyond a temporary WAV, deleted as soon as the lookup
-returns.
-
-**Shazam matches recordings, not performances.** It will name the studio track you are hearing. It
-will not identify live music, someone playing the piano, or a cover it has never been given.
-
-Shazam is a trademark of Apple Inc. This project is not affiliated with either.
+Every subcommand prints one JSON object, including errors, so UI and script
+callers receive the same stable contract.
 
 ## Development
 
 ```bash
-tests/harness/run                                                    # the panel, standalone
-python3 tests/test_listen.py                                         # the helper — 64 tests
-QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner -input tests/qml   # Model.js — 101 tests
+omarchy plugin validate .
+python3 -m unittest discover -s tests -p 'test_*.py'
+tests/qml/run
+tests/qml/lint
+tests/harness/smoke
 ```
 
-`/usr/bin/qmltestrunner` is Qt5 on Arch and exits silently on these files; the Qt6 binary is the one
-that works.
+`Model.js` and `scripts/listen` contain the testable behavior. `Panel.qml`
+renders the state and delegates parsing, labels, settings arguments, and result
+classification to the model. The lint wrapper supplies the same temporary
+`qs.Ui` and `qs.Commons` import shim as the standalone harness; Qt may still
+report advisory warnings for dynamic Quickshell properties without `.qmltypes`
+metadata.
 
-Logic lives in `Model.js` and `scripts/listen`, both of which are testable without a bar. `Panel.qml`
-renders and decides nothing — parsing, labels, clamping, predicates and every argv are in `Model.js`.
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 
-MIT
+[MIT](LICENSE)
