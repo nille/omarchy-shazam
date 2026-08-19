@@ -87,6 +87,9 @@ Item {
             verify(!Model.trackHasArt({
                 art: "file:///tmp/.org.chromium.Chromium.z8Q922"
             }));
+            verify(!Model.trackHasArt({
+                art: "https://127.0.0.1/cover.jpg"
+            }));
             verify(!Model.trackHasArt({}));
             verify(!Model.trackHasArt(null));
         }
@@ -107,6 +110,14 @@ Item {
             });
             verify(url.indexOf("https://www.shazam.com/search?q=") === 0);
             verify(url.indexOf("Airbag") > 0);
+        }
+
+        function test_an_untrusted_track_url_gets_a_search() {
+            var url = Model.searchUrl({
+                title: "Airbag",
+                url: "file:///etc/passwd"
+            });
+            verify(url.indexOf("https://www.shazam.com/search?q=") === 0);
         }
 
         function test_the_search_query_is_escaped() {

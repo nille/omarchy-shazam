@@ -558,7 +558,7 @@ Panel {
                             Image {
                                 id: artwork
                                 anchors.fill: parent
-                                source: root.hasMatch && root.recognition && root.recognition.artworkSource ? root.recognition.artworkSource : (root.hasMatch && Model.trackHasArt(root.result.track) ? String(root.result.track.art) : "")
+                                source: root.hasMatch && root.recognition ? root.recognition.artworkSource : ""
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 cache: false

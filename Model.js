@@ -295,7 +295,11 @@ function trackVia(track) {
 }
 
 function trackHasArt(track) {
-  return !!(track && track.art && String(track.art).indexOf("http") === 0)
+  if (!track || !track.art) return false
+  var match = String(track.art).match(/^https:\/\/([^\/?#:]+)(?::443)?(?:[\/?#]|$)/i)
+  if (!match) return false
+  var host = match[1].toLowerCase()
+  return host === "mzstatic.com" || host.slice(-13) === ".mzstatic.com"
 }
 
 // A local file:// art URL is what browsers publish, and it is a temp file that
@@ -305,7 +309,9 @@ function trackHasArt(track) {
 function searchUrl(track) {
   // A link out, for the case Shazam got right but you want elsewhere. Shazam's
   // own URL when it gave us one, a search otherwise — never a dead link.
-  if (track && track.url) return track.url
+  if (track && track.url
+      && /^https:\/\/(?:www\.)?shazam\.com(?:[\/?#]|$)/i.test(String(track.url)))
+    return String(track.url)
   var q = [trackTitle(track), track && track.artist ? track.artist : ""].join(" ")
   return "https://www.shazam.com/search?q=" + encodeURIComponent(q.trim())
 }

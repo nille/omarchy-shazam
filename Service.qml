@@ -83,7 +83,7 @@ Item {
     function publishArtwork(reply) {
         if (Model.resultKind(reply) === "match" && Model.trackHasArt(reply.track)) {
             pendingNotification = panelOpen || !notificationsEnabled ? null : reply;
-            coverProc.command = ["curl", "-fsSL", "--max-time", "8", "-o", coverPath, String(reply.track.art)];
+            coverProc.command = ["curl", "-fsS", "--proto", "=https", "--max-filesize", "5242880", "--max-time", "8", "-o", coverPath, String(reply.track.art)];
             coverProc.running = true;
             return;
         }
