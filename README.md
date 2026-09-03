@@ -64,7 +64,8 @@ select a microphone when needed, and press **Identify**. The button becomes
 **Cancel** while recording or looking up a track.
 
 The cog opens recognition settings for clip length and background
-notifications.
+notifications. **Quit**, in the panel's bottom-right corner, disables the widget
+— or exits the harness when the panel is running from `tests/harness/run`.
 
 ![Recognition settings](docs/settings.png)
 

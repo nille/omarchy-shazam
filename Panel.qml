@@ -25,6 +25,12 @@ Panel {
     // rather than the last copy you installed.
     readonly property string pluginDir: Quickshell.env("LISTEN_DIR") || (Quickshell.env("HOME") + "/.config/omarchy/plugins/nille.listen")
     readonly property string helper: pluginDir + "/scripts/listen"
+
+    // Separate from LISTEN_DIR on purpose. That one is a path a live shell could
+    // plausibly inherit from the session; this is a flag nothing but the harness
+    // sets, and `quit()` calling Qt.quit() on a stray variable would take down
+    // omarchy-shell rather than one widget.
+    readonly property bool harness: Quickshell.env("LISTEN_HARNESS") === "1"
     readonly property var recognition: bar && bar.shell && bar.shell.serviceFor ? bar.shell.serviceFor(moduleName) : null
     onRecognitionChanged: {
         if (recognition) {
@@ -292,6 +298,19 @@ Panel {
         if (!track)
             return;
         Quickshell.execDetached(["xdg-open", Model.searchUrl(track)]);
+    }
+
+    // Stop the widget from the widget itself, so nobody has to go hunting for a
+    // terminal. In the harness that means ending the process; in a real shell it
+    // means disabling the plugin, which the shell applies live over IPC — the bar
+    // icon and its background service go away without a shell restart.
+    function quit() {
+        root.close();
+        if (harness) {
+            Qt.quit();
+            return;
+        }
+        Quickshell.execDetached(["omarchy", "plugin", "disable", root.moduleName]);
     }
 
     function publishHistory(raw) {
@@ -964,6 +983,24 @@ Panel {
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.bodySmall
                         text: "No recent matches."
+                    }
+
+                    // ---------- Quit ----------
+                    Item {
+                        width: parent.width
+                        implicitHeight: quitButton.implicitHeight
+
+                        Button {
+                            id: quitButton
+                            anchors.right: parent.right
+                            text: "Quit"
+                            bordered: true
+                            foreground: root.foreground
+                            accent: root.accent
+                            fontFamily: root.fontFamily
+                            tooltipText: root.harness ? "Exit the harness" : "Disable the Shazam widget"
+                            onClicked: root.quit()
+                        }
                     }
                 }
             }

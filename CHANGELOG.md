@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- Add Quit in the panel's bottom-right corner: disables the widget, or exits the
+  harness. Disabling goes through `omarchy plugin disable`, which the shell
+  applies live, so the bar icon and its background service leave without a shell
+  restart.
+- Gate Quit's `Qt.quit()` on `LISTEN_HARNESS=1`, set only by
+  `tests/harness/run`. Keying it off `LISTEN_DIR` would take down omarchy-shell
+  if that path variable were ever exported in a live session.
+
 ## 1.0.0 - 2026-08-18
 
 - Rename the product to Omarchy Shazam Widget.

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nille.listen",
   "name": "Omarchy Shazam Widget",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "nille",
   "license": "MIT",
   "description": "Identify music from desktop audio or a selected microphone with artwork, history, and instant right-click recognition.",

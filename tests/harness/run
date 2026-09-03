@@ -34,7 +34,10 @@ ln -s "$shell_dir/Ui" "$shim/qs/Ui"
 ln -s "$shell_dir/Commons" "$shim/qs/Commons"
 
 # LISTEN_DIR points the panel's helper at this working tree instead of the
-# installed copy under ~/.config/omarchy/plugins.
+# installed copy under ~/.config/omarchy/plugins. LISTEN_HARNESS is a separate
+# flag because it is what makes Quit call Qt.quit(): keying that off a path
+# variable a live session might export would kill omarchy-shell.
 QML_IMPORT_PATH="$shim${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}" \
+LISTEN_HARNESS=1 \
 LISTEN_DIR="$root" \
   exec quickshell -p "$here/shell.qml" "$@"
